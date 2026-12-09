@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Stable import-ID provenance on every extracted entry** — each transaction
+  now carries a deterministic, description-free `stable_id` metadata key
+  (per-importer recipes built from the export's own identifiers, timestamps,
+  and amounts; merged entries compose or hash their member row ids) plus a
+  `raw_desc` key freezing the pre-rewrite bank text, backed by a shared
+  `beancount_importers.stable_id` helper module. New optional constructor
+  arguments: `stable_token` (revolut) and `portfolio`, `expected_first_row`,
+  `min_rows` (finpension).
+- **Parser hardening** — n26 validates its pinned header, revolut rejects
+  wrong column counts and missing header rows and normalizes the observed
+  export format generations before values enter an id, mintos accepts both
+  id-column spellings (`Transaction ID` / `TransactionID`), and finpension
+  gains column-count validation plus first-row/row-count sanity anchors for
+  its cumulative, overwritten-in-place export.
 - **`opencv-python-headless` as an explicit runtime dependency** — `camelot`
   imports `cv2` at module load, but `camelot-py` declares opencv only under its
   `cv`/`base` extras, so it had only ever been present in `uv.lock`
