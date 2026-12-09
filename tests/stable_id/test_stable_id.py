@@ -20,6 +20,8 @@ Proposed public API:
 import hashlib
 from decimal import Decimal
 
+import pytest
+
 
 class TestNormalizeAmount:
     """Amounts are rendered as signed two-decimal strings."""
@@ -57,6 +59,30 @@ class TestNormalizeAmount:
 
         assert normalize_amount(Decimal("-19.5")) == "-19.50"
 
+    def test_negative_zero_folds_to_positive_zero(self) -> None:
+        """The sign of a zero must not split identities."""
+        from beancount_importers.stable_id import normalize_amount
+
+        assert normalize_amount("-0") == "0.00"
+        assert normalize_amount("-0.00") == "0.00"
+        assert normalize_amount(Decimal("-0.001")) == "0.00"
+
+    def test_non_finite_values_raise(self) -> None:
+        """NaN and Infinity parse as Decimal but are not amounts."""
+        from beancount_importers.stable_id import normalize_amount
+
+        for value in ("nan", "NaN", "Infinity", "-Infinity", "inf"):
+            with pytest.raises(ValueError):
+                normalize_amount(value)
+
+    def test_unparsable_values_raise_value_error(self) -> None:
+        """Garbage must be loud: no identity is built from it."""
+        from beancount_importers.stable_id import normalize_amount
+
+        for value in ("1,000.50", "1'000.50", "", "abc"):
+            with pytest.raises(ValueError):
+                normalize_amount(value)
+
 
 class TestNormalizeTimestamp:
     """Timestamps are rendered as ``YYYY-MM-DD HH:MM:SS``."""
@@ -72,6 +98,21 @@ class TestNormalizeTimestamp:
         from beancount_importers.stable_id import normalize_timestamp
 
         assert normalize_timestamp("2024-05-03 07:39:36") == "2024-05-03 07:39:36"
+
+    def test_unknown_formats_raise_value_error(self) -> None:
+        """An unrecognized format generation must be loud, never pass through."""
+        from beancount_importers.stable_id import normalize_timestamp
+
+        for value in (
+            "2024-05-03",
+            "2024-05-03T07:39:36",
+            "2024-05-03 07:39:36 +0200",
+            "03/05/2024 07:39:36",
+            "2024-05-03 07:39",
+            "",
+        ):
+            with pytest.raises(ValueError):
+                normalize_timestamp(value)
 
 
 class TestOccurrenceCounter:
@@ -117,6 +158,22 @@ class TestComposeIds:
 
         assert compose_ids(["42"]) == "42"
 
+    def test_empty_iterable_raises(self) -> None:
+        """A composition over nothing would be a colliding constant."""
+        from beancount_importers.stable_id import compose_ids
+
+        with pytest.raises(ValueError):
+            compose_ids([])
+
+    def test_empty_or_whitespace_member_raises(self) -> None:
+        """A missing member id must not silently weaken the identity."""
+        from beancount_importers.stable_id import compose_ids
+
+        with pytest.raises(ValueError):
+            compose_ids(["9001", ""])
+        with pytest.raises(ValueError):
+            compose_ids(["9001", "   "])
+
 
 class TestHashIds:
     """Mintos summaries hash their member ids into a short digest."""
@@ -134,3 +191,12 @@ class TestHashIds:
         from beancount_importers.stable_id import hash_ids
 
         assert hash_ids(["b", "a"]) == hash_ids(["a", "b"])
+
+    def test_empty_input_raises(self) -> None:
+        """hash_ids inherits compose_ids' refusal of missing members."""
+        from beancount_importers.stable_id import hash_ids
+
+        with pytest.raises(ValueError):
+            hash_ids([])
+        with pytest.raises(ValueError):
+            hash_ids(["9001", ""])

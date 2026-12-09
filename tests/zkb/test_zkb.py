@@ -364,8 +364,10 @@ class TestZkbCSVImporter:
 class TestZkbStableId:
     """Stable import IDs and raw provenance on ZKB entries (issue #17).
 
-    Recipe: ``zkb:<ZKB reference>`` — the bank's own row reference, never the
-    booking text. Detail sub-rows (empty reference, no amount) produce no
+    Recipe: ``zkb:<ZKB reference>`` — the bank's own row reference, never
+    the booking text. An amount-carrying row whose reference is empty falls
+    back to ``zkb:<date>:<signed amount>:<occ>`` instead of colliding on a
+    bare ``zkb:``. Detail sub-rows (empty reference, no amount) produce no
     transaction and no warning.
     """
 
@@ -466,3 +468,29 @@ class TestZkbStableId:
         transactions = [e for e in entries if isinstance(e, data.Transaction)]
         assert len(transactions) == 1
         assert transactions[0].date == date(2025, 3, 2)
+
+    def test_empty_reference_rows_get_distinct_content_fallback_ids(
+        self, importer: ZkbCSVImporter
+    ) -> None:
+        """Two amount-carrying rows without a reference must not collide."""
+        content = self.ZKB_HEADER + (
+            '"02.03.2025";"Debit TWINT: Beispiel Laden";"";"";"";"";'
+            '"12.00";"";"02.03.2025";"988.00";"";""\n'
+            '"02.03.2025";"Debit TWINT: Anderer Laden";"";"";"";"";'
+            '"12.00";"";"02.03.2025";"976.00";"";""\n'
+        )
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".csv", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(content)
+            temp_path = f.name
+        try:
+            entries = importer.extract(temp_path, [])
+        finally:
+            os.unlink(temp_path)
+
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+        assert [t.meta["stable_id"] for t in transactions] == [
+            "zkb:2025-03-02:-12.00:0",
+            "zkb:2025-03-02:-12.00:1",
+        ]

@@ -341,8 +341,9 @@ class TestSBBImporter:
 class TestSbbStableId:
     """Stable import IDs and raw provenance on SBB entries (issue #17).
 
-    Recipe: ``sbb:<order number>/<k>`` with ``k`` the 0-based ticket ordinal
-    within one order, in file order.
+    Recipe: ``sbb:<order number>/<normalized price>/<k>`` with ``k`` the
+    0-based ticket ordinal within one (order number, price) group, in file
+    order. A bookable row with an empty order number raises ValueError.
     """
 
     SBB_HEADER = (
@@ -382,14 +383,50 @@ class TestSbbStableId:
             os.unlink(temp_path)
 
     def test_stable_id_counts_tickets_within_an_order(self, importer: Importer) -> None:
-        """Two tickets of one order get ordinals 0 and 1, in file order."""
+        """Two equal-price legs of one order get ordinals 0 and 1, in order."""
         entries = self._extract(importer, self.TWO_TICKET_ORDER_CSV)
         transactions = [e for e in entries if isinstance(e, data.Transaction)]
 
         assert [t.meta["stable_id"] for t in transactions] == [
-            "sbb:55511122/0",
-            "sbb:55511122/1",
+            "sbb:55511122/12.00/0",
+            "sbb:55511122/12.00/1",
         ]
+
+    def test_different_price_legs_count_separately(self, importer: Importer) -> None:
+        """The ordinal is per (order, price): new price, fresh count."""
+        content = self.SBB_HEADER + (
+            "ZVV Single Ticket,Aville → Beetown,,12.00,Person A,2025-02-10,"
+            "2025-02-10 08:00 - 2025-02-10 09:00,2025-02-08,55511122,"
+            "Half Fare Card PLUS,person@example.com\n"
+            "ZVV Day Pass,Aville → Ceeford,,25.50,Person A,2025-02-10,"
+            "2025-02-10 10:00 - 2025-02-10 23:00,2025-02-08,55511122,"
+            "Half Fare Card PLUS,person@example.com\n"
+        )
+        entries = self._extract(importer, content)
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+
+        assert [t.meta["stable_id"] for t in transactions] == [
+            "sbb:55511122/12.00/0",
+            "sbb:55511122/25.50/0",
+        ]
+
+    def test_empty_order_number_raises(self, importer: Importer) -> None:
+        """A bookable row with no order number must fail loudly."""
+        content = self.SBB_HEADER + (
+            "ZVV Single Ticket,Aville → Beetown,,12.00,Person A,2025-02-10,"
+            "2025-02-10 08:00 - 2025-02-10 09:00,2025-02-08,,"
+            "Half Fare Card PLUS,person@example.com\n"
+        )
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".csv", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(content)
+            temp_path = f.name
+        try:
+            with pytest.raises(ValueError, match="order number"):
+                importer.extract(temp_path, [])
+        finally:
+            os.unlink(temp_path)
 
     def test_orderno_metadata_remains(self, importer: Importer) -> None:
         """The existing orderno metadata must survive the stable id."""

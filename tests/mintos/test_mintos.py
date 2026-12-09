@@ -548,6 +548,58 @@ class TestMintosStableId:
         assert withdrawal.meta["raw_desc"] == "withdrawal to bank account"
         assert all(s.meta["raw_desc"] == "Summary" for s in summaries)
 
+    def test_empty_id_deposit_rows_get_distinct_content_fallback_ids(
+        self, importer: Importer
+    ) -> None:
+        """Real 2020 exports carry empty Transaction IDs; rows must not
+        collide on a bare "mintos:"."""
+        content = self.HEADER_2020 + (
+            ",2020-03-01,Deposits,100.00,100.00,2020-03-01,100.00,"
+            "Deposit,Deposit\n"
+            ",2020-03-01,Deposits,100.00,200.00,2020-03-01,100.00,"
+            "Deposit,Deposit\n"
+        )
+        entries = self._extract(importer, content)
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+
+        assert [t.meta["stable_id"] for t in transactions] == [
+            "mintos:2020-03-01:100.00:0",
+            "mintos:2020-03-01:100.00:1",
+        ]
+
+    def test_summaries_of_all_empty_id_members_do_not_collide(
+        self, importer: Importer
+    ) -> None:
+        """Two summaries whose members all lack ids must stay distinct.
+
+        Without a fallback both would digest the same empty member list
+        (or hash_ids would now reject it); the per-row content fallback
+        feeds distinct member tokens into each digest.
+        """
+        content = self.HEADER_2020 + (
+            ",2020-03-10,interest received,5.00,105.00,2020-03-10,5.00,"
+            "Dividend,Interest\n"
+            "9101,2020-04-01,withdrawal to bank account,-50.00,55.00,"
+            "2020-04-01,-50.00,Removal,Withdrawal\n"
+            ",2020-05-10,interest received,5.00,60.00,2020-05-10,5.00,"
+            "Dividend,Interest\n"
+            "9102,2020-06-01,withdrawal to bank account,-50.00,10.00,"
+            "2020-06-01,-50.00,Removal,Withdrawal\n"
+        )
+        entries = self._extract(importer, content)
+        summaries = [
+            e
+            for e in entries
+            if isinstance(e, data.Transaction) and e.narration == "Summary"
+        ]
+
+        assert len(summaries) == 2
+        assert [s.meta["stable_id"] for s in summaries] == [
+            self._summary_id(["2020-03-10:5.00:0"]),
+            self._summary_id(["2020-05-10:5.00:0"]),
+        ]
+        assert summaries[0].meta["stable_id"] != summaries[1].meta["stable_id"]
+
     def test_stable_ids_unique_and_nonempty(self, importer: Importer) -> None:
         """Every transaction carries a unique, non-empty stable_id."""
         entries = self._extract(importer, self.HEADER_2021 + self.ROWS)

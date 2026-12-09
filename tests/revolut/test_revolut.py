@@ -404,12 +404,13 @@ class TestRevolutStableId:
     """Stable import IDs and raw provenance on Revolut entries (issue #17).
 
     Recipe: content key ``rev:<token>:<normalized Started ts>:<signed 2dp
-    amount><ccy>``. Row position is unstable (files sort by Completed date and
-    pending rows re-slot between downloads), so the id is built purely from
-    row content: the Started timestamp normalized to ``YYYY-MM-DD HH:MM:SS``
-    with a zero-padded hour, and the row's Amount column normalized to two
-    decimals. The token comes from a new optional ``stable_token`` ctor
-    argument.
+    amount><ccy>:<occ>``. Row position is unstable (files sort by Completed
+    date and pending rows re-slot between downloads), so the id is built
+    purely from row content: the Started timestamp normalized to
+    ``YYYY-MM-DD HH:MM:SS`` with a zero-padded hour, the row's Amount column
+    normalized to two decimals, and a 0-based occurrence index among rows
+    sharing (timestamp, amount, currency) in file order. The token comes
+    from a new optional ``stable_token`` ctor argument.
     """
 
     HEADER = (
@@ -453,12 +454,12 @@ class TestRevolutStableId:
             os.unlink(temp_path)
 
     def test_stable_id_recipe(self, importer: Importer) -> None:
-        """rev:<token>:<normalized Started ts>:<signed 2dp amount><ccy>."""
+        """rev:<token>:<normalized ts>:<signed 2dp amount><ccy>:<occ>."""
         entries = self._extract(importer, self.GEN_NEW)
 
         assert len(entries) == 1
         assert entries[0].meta["stable_id"] == (
-            "rev:chf-main:2024-05-03 07:39:36:-19.50CHF"
+            "rev:chf-main:2024-05-03 07:39:36:-19.50CHF:0"
         )
 
     def test_format_generations_yield_the_same_stable_id(
@@ -484,7 +485,7 @@ class TestRevolutStableId:
 
         assert len(entries) == 1
         assert entries[0].meta["stable_id"] == (
-            "rev:chf-main:2024-03-01 16:45:00:-42.18CHF"
+            "rev:chf-main:2024-03-01 16:45:00:-42.18CHF:0"
         )
 
     def test_raw_desc_is_the_description_column(self, importer: Importer) -> None:
@@ -552,3 +553,58 @@ class TestRevolutStableId:
                 importer.extract(temp_path, [])
         finally:
             os.unlink(temp_path)
+
+    def test_same_second_same_amount_rows_get_distinct_ids(
+        self, importer: Importer
+    ) -> None:
+        """An occurrence index separates otherwise identical content keys."""
+        content = self.HEADER + (
+            "CARD_PAYMENT,Current,2024-01-15 12:30:00,2024-01-15 12:30:02,"
+            "Coffee A,-4.50,0.00,CHF,COMPLETED,495.50\n"
+            "CARD_PAYMENT,Current,2024-01-15 12:30:00,2024-01-15 12:30:03,"
+            "Coffee B,-4.50,0.00,CHF,COMPLETED,491.00\n"
+        )
+        entries = self._extract(importer, content)
+
+        assert [e.meta["stable_id"] for e in entries] == [
+            "rev:chf-main:2024-01-15 12:30:00:-4.50CHF:0",
+            "rev:chf-main:2024-01-15 12:30:00:-4.50CHF:1",
+        ]
+
+    def test_unnormalizable_amount_raises_instead_of_dropping_the_row(
+        self, importer: Importer
+    ) -> None:
+        """A thousands-separator amount must fail loudly, not vanish.
+
+        The id normalization sits outside the per-row warn-and-continue
+        net: silently dropping the row would silently drop money.
+        """
+        content = self.HEADER + (
+            "CARD_PAYMENT,Current,2024-01-15 12:30:00,2024-01-15 12:30:02,"
+            'Big Purchase,"-1,000.50",0.00,CHF,COMPLETED,495.50\n'
+        )
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".csv", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(content)
+            temp_path = f.name
+        try:
+            with pytest.raises(ValueError):
+                importer.extract(temp_path, [])
+        finally:
+            os.unlink(temp_path)
+
+    def test_state_comparison_is_case_insensitive(self, importer: Importer) -> None:
+        """A generation recasing State must not extract zero rows."""
+        content = self.HEADER + (
+            "Card Payment,Current,2024-05-03 07:39:36,2024-05-04 10:00:00,"
+            "Coffee Place,-19.50,0.00,CHF,Completed,480.50\n"
+            "Card Payment,Current,2024-05-05 08:00:00,2024-05-06 10:00:00,"
+            "Bakery,-3.50,0.00,CHF,Pending,477.00\n"
+        )
+        entries = self._extract(importer, content)
+
+        assert len(entries) == 1
+        assert entries[0].meta["stable_id"] == (
+            "rev:chf-main:2024-05-03 07:39:36:-19.50CHF:0"
+        )

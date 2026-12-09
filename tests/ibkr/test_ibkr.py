@@ -457,7 +457,12 @@ class TestIBKRImporter:
             os.unlink(temp_path)
 
     def test_extract_invalid_date(self, importer: Importer) -> None:
-        """Test that extract handles invalid dates gracefully."""
+        """An unparsable Date on the first data row is a structural error.
+
+        The Flex CSV is headerless, so a bad first-row Date is
+        indistinguishable from a reshaped export and must fail loudly
+        (issue #17). Later rows keep the warn-and-skip behaviour.
+        """
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".csv", delete=False, encoding="utf-8"
         ) as f:
@@ -468,10 +473,52 @@ class TestIBKRImporter:
             temp_path = f.name
 
         try:
+            with pytest.raises(ValueError, match="Date"):
+                importer.extract(temp_path)
+        finally:
+            os.unlink(temp_path)
+
+    def test_invalid_date_beyond_the_first_row_still_warns_and_skips(
+        self, importer: Importer
+    ) -> None:
+        """Row-level tolerance survives the first-row structural check."""
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".csv", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(
+                '"10000000005","2024-01-25","Deposits/Withdrawals","CHF",'
+                '"4000","","","","","",""\n'
+                '"10000000006","invalid-date","BUY","USD","-563.10","VEA",'
+                '"12","563.45","46.925","-0.35","USD"\n'
+            )
+            temp_path = f.name
+
+        try:
             with pytest.warns(UserWarning):
                 entries = importer.extract(temp_path)
-                # Should skip invalid row
-                assert len(entries) == 0
+            assert len(entries) == 1
+        finally:
+            os.unlink(temp_path)
+
+    def test_shuffled_columns_raise(self, importer: Importer) -> None:
+        """A reshaped headerless Flex export must not misparse silently.
+
+        With Date and Id leading instead of Id, the first cell is not
+        numeric: structural validation fails loudly instead of booking
+        garbage.
+        """
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".csv", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(
+                '"2024-01-25","10000000005","Deposits/Withdrawals","CHF",'
+                '"4000","","","","","",""\n'
+            )
+            temp_path = f.name
+
+        try:
+            with pytest.raises(ValueError, match="Id"):
+                importer.extract(temp_path)
         finally:
             os.unlink(temp_path)
 

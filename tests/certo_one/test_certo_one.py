@@ -945,6 +945,17 @@ class TestCertoOneStableId:
             "certo:2026-08:2026-08-12:-5.00:0",
         ]
 
+    def test_cache_without_balance_row_raises(self, importer: Importer) -> None:
+        """A cache missing the BALANCE row must not eat the first
+        transaction by booking it as the balance."""
+        cache_csv = (
+            "Date;Amount;Description\n"
+            "2026-07-30;250.00;Ihre Zahlung\n"
+            "2026-08-07;-27.15;Beispiel Laden Zürich CHE\n"
+        )
+        with pytest.raises(ValueError, match="BALANCE"):
+            self._extract(importer, cache_csv)
+
     def test_balance_pseudo_row_gets_no_stable_id(self, importer: Importer) -> None:
         """The synthetic BALANCE row is a Balance assertion, not a row."""
         entries = self._extract(importer, self.CACHE_CSV)

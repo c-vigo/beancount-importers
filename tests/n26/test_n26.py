@@ -665,12 +665,30 @@ class TestN26StableId:
         ]
 
     def test_raw_desc_is_the_payment_reference(self, importer: n26_importer) -> None:
-        """N26 has no narration map; raw_desc is the raw description column."""
+        """N26 has no narration map; raw_desc is the raw description column,
+        stripped, and raw_payee freezes the stripped Partner Name (the
+        payee drift source)."""
         entries = self._extract(importer, self.OCCURRENCE_CSV)
         transactions = [e for e in entries if isinstance(e, data.Transaction)]
 
         assert transactions[0].meta["raw_desc"] == "Coffee"
         assert transactions[2].meta["raw_desc"] == "Groceries"
+        assert transactions[0].meta["raw_payee"] == "Alpha Cafe"
+        assert transactions[2].meta["raw_payee"] == "Gamma Market"
+
+    def test_raw_provenance_is_whitespace_stripped(
+        self, importer: n26_importer
+    ) -> None:
+        """Padded export values must not split the frozen provenance."""
+        content = n26_importer.CSV_HEADER + (
+            '2025-03-01,2025-03-01,"  Alpha Cafe ",,Presentment,'
+            '"  Coffee ","Spaces",-4.50,4.50,EUR,1\n'
+        )
+        entries = self._extract(importer, content)
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+
+        assert transactions[0].meta["raw_desc"] == "Coffee"
+        assert transactions[0].meta["raw_payee"] == "Alpha Cafe"
 
     def test_stable_ids_unique_and_nonempty_on_sample(
         self, importer: n26_importer
