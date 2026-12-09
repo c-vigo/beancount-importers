@@ -437,6 +437,10 @@ class TestCertoOnePDFParsing:
         # "cannot unpack non-iterable NoneType object"
         # from camelot's bbox_from_textlines function
 
+        pdf_path = "tests/certo_one/CertoOne_Sample.pdf"
+        if not os.path.exists(pdf_path):
+            pytest.skip(f"Sample PDF file not found: {pdf_path}")
+
         # Create a PDF that might cause the bbox unpacking error
         # by mocking camelot to raise the specific TypeError
         import unittest.mock
@@ -460,7 +464,7 @@ class TestCertoOnePDFParsing:
                 with pytest.raises(
                     TypeError, match="cannot unpack non-iterable NoneType object"
                 ):
-                    parse_pdf_to_csv("tests/certo_one/CertoOne_Sample.pdf", csv_file)
+                    parse_pdf_to_csv(pdf_path, csv_file)
 
     def test_parse_pdf_without_statement_page(self) -> None:
         """Test PDF parsing of a PDF that holds no statement page."""
