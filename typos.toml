@@ -4,3 +4,8 @@ PnL = "PnL"
 
 # Merchant name in N26 test fixtures (tests/n26/), not a misspelling of "canvas"
 CANVA = "CANVA"
+
+# imaginBank (Spanish CaixaBank brand), not a misspelling of "imagine"
+[default.extend-words]
+imagin = "imagin"
+Imagin = "Imagin"
