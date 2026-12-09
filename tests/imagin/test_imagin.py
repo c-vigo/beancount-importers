@@ -49,10 +49,10 @@ class TestImaginImporter:
     def test_identify_file_pattern(self, importer: Importer) -> None:
         """Test file identification."""
         assert importer.identify("Imagin_Sample.csv") is True
-        assert importer.identify("2026-11-25-ImaginBank_Transactions.csv") is False
+        assert importer.identify("2026-11-25-ImaginBank_Transactions.csv") is True
+        assert importer.identify("imagin_sample.csv") is False
         assert importer.identify("other_bank.csv") is False
-        importer2 = Importer(r"ImaginBank_Transactions\.csv$", "Assets:Imagin")
-        assert importer2.identify("2026-11-25-ImaginBank_Transactions.csv") is True
+        assert importer.identify("Imagin_Sample.txt") is False
 
     def test_name(self, importer: Importer) -> None:
         """Test importer name."""
