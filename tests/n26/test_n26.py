@@ -612,3 +612,101 @@ class TestN26ImporterEdgeCasesSimple:
                 importer.extract(temp_file, [])
         finally:
             os.unlink(temp_file)
+
+
+class TestN26StableId:
+    """Stable import IDs and raw provenance on N26 entries (issue #17).
+
+    Recipe: ``n26:<token>:<date>:<signed amount><ccy>:<occ>`` where the token
+    is the export's own "Account Name" column, the amount is normalized to
+    two decimals, and ``occ`` is the 0-based occurrence index among rows
+    sharing (date, amount, currency), counted from the top of the file
+    (N26 exports are strictly oldest-first).
+    """
+
+    # A same-day, same-amount pair pins the occurrence index.
+    OCCURRENCE_CSV = n26_importer.CSV_HEADER + (
+        '2025-03-01,2025-03-01,"Alpha Cafe",,Presentment,'
+        '"Coffee","Spaces",-4.50,4.50,EUR,1\n'
+        '2025-03-01,2025-03-01,"Beta Kiosk",,Presentment,'
+        '"Snack","Spaces",-4.50,4.50,EUR,1\n'
+        '2025-03-02,2025-03-02,"Gamma Market",,Presentment,'
+        '"Groceries","Spaces",-9.00,9.00,EUR,1\n'
+    )
+
+    @pytest.fixture  # type: ignore[misc]
+    def importer(self) -> n26_importer:
+        """Create a test importer instance."""
+        return n26_importer(r"N26.*\.csv$", "Assets:N26:Main")
+
+    def _extract(self, importer: n26_importer, content: str) -> data.Entries:
+        """Extract entries from inline CSV content via a temporary file."""
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".csv", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(content)
+            temp_path = f.name
+        try:
+            return importer.extract(temp_path, [])
+        finally:
+            os.unlink(temp_path)
+
+    def test_stable_id_recipe_with_occurrence_index(
+        self, importer: n26_importer
+    ) -> None:
+        """The id carries the Account Name token and a 0-based occurrence."""
+        entries = self._extract(importer, self.OCCURRENCE_CSV)
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+
+        assert [t.meta["stable_id"] for t in transactions] == [
+            "n26:Spaces:2025-03-01:-4.50EUR:0",
+            "n26:Spaces:2025-03-01:-4.50EUR:1",
+            "n26:Spaces:2025-03-02:-9.00EUR:0",
+        ]
+
+    def test_raw_desc_is_the_payment_reference(self, importer: n26_importer) -> None:
+        """N26 has no narration map; raw_desc is the raw description column."""
+        entries = self._extract(importer, self.OCCURRENCE_CSV)
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+
+        assert transactions[0].meta["raw_desc"] == "Coffee"
+        assert transactions[2].meta["raw_desc"] == "Groceries"
+
+    def test_stable_ids_unique_and_nonempty_on_sample(
+        self, importer: n26_importer
+    ) -> None:
+        """Every transaction carries a unique, non-empty stable_id."""
+        csv_path = "tests/n26/N26_Sample.csv"
+        if not os.path.exists(csv_path):
+            pytest.skip(f"Sample CSV file not found: {csv_path}")
+
+        entries = importer.extract(csv_path, [])
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+        assert len(transactions) > 0
+
+        ids = [t.meta["stable_id"] for t in transactions]
+        assert all(isinstance(i, str) and i for i in ids)
+        assert len(ids) == len(set(ids))
+        assert all("raw_desc" in t.meta for t in transactions)
+
+    def test_header_mismatch_raises(self, importer: n26_importer) -> None:
+        """A header differing from the pinned one must fail loudly.
+
+        A reordered header is the worst case: DictReader survives it, so
+        today the file parses without a sound.
+        """
+        reordered = self.OCCURRENCE_CSV.replace(
+            '"Booking Date","Value Date"', '"Value Date","Booking Date"'
+        )
+        assert reordered != self.OCCURRENCE_CSV
+
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".csv", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(reordered)
+            temp_path = f.name
+        try:
+            with pytest.raises(ValueError):
+                importer.extract(temp_path, [])
+        finally:
+            os.unlink(temp_path)

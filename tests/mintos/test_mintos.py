@@ -1,5 +1,6 @@
 """Tests for the Mintos importer."""
 
+import hashlib
 import os
 import tempfile
 import warnings
@@ -424,3 +425,135 @@ class TestMintosImporter:
             assert cash.units == amount.Amount(D("39.00"), "EUR")
         finally:
             os.unlink(temp_file)
+
+
+class TestMintosStableId:
+    """Stable import IDs and raw provenance on Mintos entries (issue #17).
+
+    Deposit/Withdrawal entries carry ``mintos:<their own Transaction ID>``.
+    Summary entries aggregate many rows, so they carry ``mintos:<digest>``
+    where the digest is the first 12 hex chars of the SHA-1 of the
+    ``+``-joined sorted member Transaction IDs.
+    """
+
+    # The 2020 export generation spells the id column "Transaction ID"; the
+    # 2021+ generations write "TransactionID". Both must parse and both must
+    # feed the member ids into the summary digest.
+    HEADER_2020 = (
+        "Transaction ID,Date Input,Details,Turnover,Balance,Date,Value,Type,Note\n"
+    )
+    HEADER_2021 = (
+        "TransactionID,DateInput,Details,Turnover,Balance,Date,Value,Type,Note\n"
+    )
+
+    ROWS = (
+        "9001,2025-01-01,Deposits,1000.00,1000.00,2025-01-01,1000.00,"
+        "Deposit,Deposit\n"
+        "9002,2025-01-10,interest received,7.77,1007.77,2025-01-10,7.77,"
+        "Dividend,Interest\n"
+        "9003,2025-01-15,loan - investment in loan,-400.00,607.77,2025-01-15,"
+        "-400.00,Buy,Investment\n"
+        "9004,2025-02-01,withdrawal to bank account,-100.00,507.77,2025-02-01,"
+        "-100.00,Removal,Withdrawal\n"
+        "9005,2025-02-10,interest received,3.33,511.10,2025-02-10,3.33,"
+        "Dividend,Interest\n"
+    )
+
+    @pytest.fixture  # type: ignore[misc]
+    def importer(self) -> Importer:
+        """Create an importer instance."""
+        return Importer(
+            r"Mintos.*\.csv$",
+            "Assets:Mintos:Cash",
+            "Assets:Mintos:Loans",
+            "Expenses:Mintos:Fees",
+            "Income:Mintos:Interest",
+            None,
+        )
+
+    def _extract(self, importer: Importer, content: str) -> data.Entries:
+        """Extract entries from inline CSV content via a temporary file."""
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".csv", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(content)
+            temp_path = f.name
+        try:
+            return importer.extract(temp_path, [])
+        finally:
+            os.unlink(temp_path)
+
+    @staticmethod
+    def _summary_id(member_ids: list[str]) -> str:
+        """Compute the expected summary digest from member Transaction IDs."""
+        joined = "+".join(sorted(member_ids)).encode()
+        return "mintos:" + hashlib.sha1(joined).hexdigest()[:12]
+
+    def test_deposit_and_withdrawal_carry_their_own_transaction_id(
+        self, importer: Importer
+    ) -> None:
+        """mintos:<Transaction ID> for Deposit and Withdrawal entries."""
+        entries = self._extract(importer, self.HEADER_2021 + self.ROWS)
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+
+        deposit = next(t for t in transactions if t.narration == "Deposit")
+        withdrawal = next(t for t in transactions if t.narration == "Withdrawal")
+        assert deposit.meta["stable_id"] == "mintos:9001"
+        assert withdrawal.meta["stable_id"] == "mintos:9004"
+
+    def test_summary_hashes_the_member_transaction_ids(
+        self, importer: Importer
+    ) -> None:
+        """Each summary digests exactly the rows it accumulated."""
+        entries = self._extract(importer, self.HEADER_2021 + self.ROWS)
+        summaries = [
+            e
+            for e in entries
+            if isinstance(e, data.Transaction) and e.narration == "Summary"
+        ]
+
+        assert [s.meta["stable_id"] for s in summaries] == [
+            self._summary_id(["9002", "9003"]),
+            self._summary_id(["9005"]),
+        ]
+
+    def test_both_header_generations_yield_the_same_stable_ids(
+        self, importer: Importer
+    ) -> None:
+        """The id column feeds the digest under either spelling."""
+        ids_2020 = [
+            e.meta["stable_id"]
+            for e in self._extract(importer, self.HEADER_2020 + self.ROWS)
+            if isinstance(e, data.Transaction)
+        ]
+        ids_2021 = [
+            e.meta["stable_id"]
+            for e in self._extract(importer, self.HEADER_2021 + self.ROWS)
+            if isinstance(e, data.Transaction)
+        ]
+
+        assert len(ids_2020) == 4
+        assert ids_2020 == ids_2021
+
+    def test_raw_desc_provenance(self, importer: Importer) -> None:
+        """Deposit/Withdrawal freeze their Details text; summaries say so."""
+        entries = self._extract(importer, self.HEADER_2021 + self.ROWS)
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+
+        deposit = next(t for t in transactions if t.narration == "Deposit")
+        withdrawal = next(t for t in transactions if t.narration == "Withdrawal")
+        summaries = [t for t in transactions if t.narration == "Summary"]
+
+        assert deposit.meta["raw_desc"] == "Deposits"
+        assert withdrawal.meta["raw_desc"] == "withdrawal to bank account"
+        assert all(s.meta["raw_desc"] == "Summary" for s in summaries)
+
+    def test_stable_ids_unique_and_nonempty(self, importer: Importer) -> None:
+        """Every transaction carries a unique, non-empty stable_id."""
+        entries = self._extract(importer, self.HEADER_2021 + self.ROWS)
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+        assert len(transactions) == 4
+
+        ids = [t.meta["stable_id"] for t in transactions]
+        assert all(isinstance(i, str) and i.startswith("mintos:") for i in ids)
+        assert len(ids) == len(set(ids))

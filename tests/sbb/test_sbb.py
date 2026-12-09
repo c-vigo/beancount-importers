@@ -336,3 +336,89 @@ class TestSBBImporter:
             assert entries[0].meta.get("orderno") == "12345678"
         finally:
             os.unlink(temp_path)
+
+
+class TestSbbStableId:
+    """Stable import IDs and raw provenance on SBB entries (issue #17).
+
+    Recipe: ``sbb:<order number>/<k>`` with ``k`` the 0-based ticket ordinal
+    within one order, in file order.
+    """
+
+    SBB_HEADER = (
+        "Tariff,Route,Via (optional),Price,Co-passenger(s),Travel date,"
+        "Validity,Order date,Order number,Payment methods,Purchaser e-mail\n"
+    )
+
+    # One order holding two tickets pins the ticket ordinal.
+    TWO_TICKET_ORDER_CSV = SBB_HEADER + (
+        "ZVV Single Ticket,Aville → Beetown,,12.00,Person A,2025-02-10,"
+        "2025-02-10 08:00 - 2025-02-10 09:00,2025-02-08,55511122,"
+        "Half Fare Card PLUS,person@example.com\n"
+        "ZVV Single Ticket,Beetown → Aville,,12.00,Person A,2025-02-10,"
+        "2025-02-10 18:00 - 2025-02-10 19:00,2025-02-08,55511122,"
+        "Half Fare Card PLUS,person@example.com\n"
+    )
+
+    @pytest.fixture  # type: ignore[misc]
+    def importer(self) -> Importer:
+        """Create an importer instance."""
+        return Importer(
+            r"SBB.*\.csv$",
+            "Expenses:Transport:SBB",
+            "Person A",
+        )
+
+    def _extract(self, importer: Importer, content: str) -> data.Entries:
+        """Extract entries from inline CSV content via a temporary file."""
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".csv", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(content)
+            temp_path = f.name
+        try:
+            return importer.extract(temp_path, [])
+        finally:
+            os.unlink(temp_path)
+
+    def test_stable_id_counts_tickets_within_an_order(self, importer: Importer) -> None:
+        """Two tickets of one order get ordinals 0 and 1, in file order."""
+        entries = self._extract(importer, self.TWO_TICKET_ORDER_CSV)
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+
+        assert [t.meta["stable_id"] for t in transactions] == [
+            "sbb:55511122/0",
+            "sbb:55511122/1",
+        ]
+
+    def test_orderno_metadata_remains(self, importer: Importer) -> None:
+        """The existing orderno metadata must survive the stable id."""
+        entries = self._extract(importer, self.TWO_TICKET_ORDER_CSV)
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+
+        assert all(t.meta["orderno"] == "55511122" for t in transactions)
+
+    def test_raw_desc_freezes_the_built_description(self, importer: Importer) -> None:
+        """SBB has no single raw text column; raw_desc pins the description
+        built from the Tariff/Route/Via columns at extraction time."""
+        entries = self._extract(importer, self.TWO_TICKET_ORDER_CSV)
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+
+        assert transactions[0].meta["raw_desc"] == (
+            "ZVV Single Ticket - Aville → Beetown"
+        )
+
+    def test_stable_ids_unique_and_nonempty_on_sample(self, importer: Importer) -> None:
+        """Every extracted ticket carries a unique, non-empty stable_id."""
+        csv_path = "tests/sbb/SBB_Sample.csv"
+        if not os.path.exists(csv_path):
+            pytest.skip(f"Sample CSV file not found: {csv_path}")
+
+        entries = importer.extract(csv_path, [])
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+        assert len(transactions) > 0
+
+        ids = [t.meta["stable_id"] for t in transactions]
+        assert all(isinstance(i, str) and i.startswith("sbb:") for i in ids)
+        assert len(ids) == len(set(ids))
+        assert all("raw_desc" in t.meta for t in transactions)

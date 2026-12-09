@@ -359,3 +359,110 @@ class TestZkbCSVImporter:
                 keyword in transaction.narration
                 for keyword in ["salary", "Mobile Banking", "Standing order"]
             )
+
+
+class TestZkbStableId:
+    """Stable import IDs and raw provenance on ZKB entries (issue #17).
+
+    Recipe: ``zkb:<ZKB reference>`` — the bank's own row reference, never the
+    booking text. Detail sub-rows (empty reference, no amount) produce no
+    transaction and no warning.
+    """
+
+    ZKB_HEADER = (
+        '"Date";"Booking text";"Curr";"Amount details";"ZKB reference";'
+        '"Reference number";"Debit CHF";"Credit CHF";"Value date";'
+        '"Balance CHF";"Payment purpose";"Details"\n'
+    )
+
+    @pytest.fixture  # type: ignore[misc]
+    def importer(self) -> ZkbCSVImporter:
+        """Create an importer with a narration map that rewrites the text."""
+        return ZkbCSVImporter(
+            r"ZKB.*\.csv$",
+            "Assets:ZKB:Checking",
+            narration_map={"Credit salary": ("Test Employer", "Salary")},
+        )
+
+    @pytest.fixture  # type: ignore[misc]
+    def sample_csv_file(self) -> str:
+        """Get the path to the sample CSV file."""
+        csv_path = "tests/zkb/ZKB_Sample.csv"
+        if not os.path.exists(csv_path):
+            pytest.skip(f"Sample CSV file not found: {csv_path}")
+        return csv_path
+
+    def test_stable_id_is_the_zkb_reference(
+        self, importer: ZkbCSVImporter, sample_csv_file: str
+    ) -> None:
+        """zkb:<ZKB reference>."""
+        entries = importer.extract(sample_csv_file, [])
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+
+        salary = next(t for t in transactions if t.narration == "Salary")
+        assert salary.meta["stable_id"] == "zkb:Z001"
+
+    def test_raw_desc_is_the_pre_map_booking_text(
+        self, importer: ZkbCSVImporter, sample_csv_file: str
+    ) -> None:
+        """The narration map rewrites narration, never the provenance."""
+        entries = importer.extract(sample_csv_file, [])
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+
+        salary = next(t for t in transactions if t.narration == "Salary")
+        assert salary.payee == "Test Employer"
+        assert salary.meta["raw_desc"] == (
+            "Credit salary: Test Employer, Address, City"
+        )
+
+    def test_posting_keeps_zkb_reference_metadata(
+        self, importer: ZkbCSVImporter, sample_csv_file: str
+    ) -> None:
+        """The existing zkb_reference posting metadata must remain."""
+        entries = importer.extract(sample_csv_file, [])
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+
+        salary = next(t for t in transactions if t.narration == "Salary")
+        posting_meta = salary.postings[0].meta
+        assert posting_meta is not None
+        assert posting_meta["zkb_reference"] == "Z001"
+
+    def test_stable_ids_unique_and_nonempty(
+        self, importer: ZkbCSVImporter, sample_csv_file: str
+    ) -> None:
+        """Every transaction carries a unique, non-empty stable_id."""
+        entries = importer.extract(sample_csv_file, [])
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+        assert len(transactions) > 0
+
+        ids = [t.meta["stable_id"] for t in transactions]
+        assert all(isinstance(i, str) and i for i in ids)
+        assert len(ids) == len(set(ids))
+        assert all("raw_desc" in t.meta for t in transactions)
+
+    def test_detail_sub_rows_are_skipped_silently(
+        self, importer: ZkbCSVImporter
+    ) -> None:
+        """Empty-reference, no-amount detail rows yield nothing — quietly."""
+        content = self.ZKB_HEADER + (
+            '"02.03.2025";"Debit TWINT: Beispiel Laden";"";"";"Z900";"";'
+            '"12.00";"";"02.03.2025";"988.00";"";""\n'
+            '"";"";"";"";"";"";"";"";"";"";"Detail text of the payment";'
+            '"More detail text"\n'
+        )
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".csv", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(content)
+            temp_path = f.name
+        try:
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                entries = importer.extract(temp_path, [])
+        finally:
+            os.unlink(temp_path)
+
+        assert caught == []
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+        assert len(transactions) == 1
+        assert transactions[0].date == date(2025, 3, 2)
