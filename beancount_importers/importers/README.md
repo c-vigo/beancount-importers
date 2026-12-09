@@ -10,6 +10,7 @@ This document provides comprehensive documentation for all importers available i
   - [CertoOne](#certoone)
   - [Finpension](#finpension)
   - [IBKR (Interactive Brokers)](#ibkr-interactive-brokers)
+  - [Imagin](#imagin)
   - [Mintos](#mintos)
   - [N26](#n26)
   - [Neon](#neon)
@@ -217,6 +218,38 @@ importer = ibkr_importer.Importer(
   ```
 
 ---
+
+### Imagin
+
+**Description:** Imports bank transactions from imaginBank (Spanish CaixaBank brand) CSV statements, including a balance assertion from the statement's account line.
+
+**File Format:** Semicolon-separated CSV with two stacked header lines (`IBAN;Available balance;Period` and `Concept;Date;Amount;Available balance`), `DD/MM/YYYY` dates, Spanish-formatted amounts with a currency suffix (`-1.234,56EUR`), newest-first rows.
+
+**Configuration:**
+
+```python
+from beancount_importers.importers import imagin_importer
+
+importer = imagin_importer(
+    filepattern=r"ImaginBank_Transactions\.csv$",
+    account="Assets:Bank:Imagin",
+    narration_map={
+        "NOMINA": ("Employer", "Salary"),
+    },
+)
+```
+
+**Parameters:**
+- `filepattern` (str): Regular expression pattern to match imaginBank CSV files
+- `account` (str): Beancount account for the imaginBank account
+- `narration_map` (dict, optional): Dictionary mapping concept regex patterns to `(payee, narration)` tuples
+- `stable_token` (str, optional): Override for the stable-ID account token (defaults to the last four characters of the export's IBAN)
+
+**Features:**
+- Exact validation of both header lines (fails loudly on format drift)
+- Emits the newest-first export in chronological order
+- Balance assertion dated the day after the statement period end
+- Stable import IDs (`imagin:<token>:<date>:<signed amount><ccy>:<occ>`) with the occurrence index counted from the file's stable (oldest) end, plus `raw_desc` provenance
 
 ### Mintos
 

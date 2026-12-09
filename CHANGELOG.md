@@ -19,6 +19,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **imaginBank CSV importer**
+  ([#22](https://github.com/c-vigo/beancount-importers/issues/22)) — parses
+  the semicolon-separated statement export (two stacked header lines, both
+  validated exactly; `DD/MM/YYYY` dates; Spanish-formatted amounts with a
+  currency suffix), emits the newest-first rows chronologically, derives a
+  balance assertion from the account line's available balance dated the day
+  after the period end, and stamps day-one stable ids
+  (`imagin:<token>:<date>:<signed amount><ccy>:<occ>`, occurrence counted
+  from the file's stable oldest end, token from the export's IBAN or a
+  `stable_token` argument) plus `raw_desc` provenance.
+
 - **Stable import-ID provenance on every extracted entry**
   ([#17](https://github.com/c-vigo/beancount-importers/issues/17)) — each
   transaction now carries a deterministic, description-free `stable_id`
