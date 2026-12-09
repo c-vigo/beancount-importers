@@ -17,6 +17,7 @@ The following importers are available in this package:
 - **certo_one**: CertoOne credit card PDF statements
 - **finpension**: Finpension CSV
 - **ibkr**: Interactive Brokers custom flex query
+- **imagin**: imaginBank CSV statements
 - **mintos**: Mintos CSV
 - **n26**: N26 CSV
 - **neon**: Neon CSV
