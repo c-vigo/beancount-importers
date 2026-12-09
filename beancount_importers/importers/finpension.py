@@ -90,7 +90,7 @@ class Importer(beangulp.Importer):
 
         entries = []
 
-        with open(path, encoding="utf-8") as csvfile:
+        with open(path, encoding="utf-8-sig") as csvfile:
             reader = csv.DictReader(
                 csvfile,
                 [
