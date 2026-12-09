@@ -94,6 +94,11 @@ class ZkbCSVImporter(beangulp.Importer):
                 if zkb_ref:
                     meta_posting["zkb_reference"] = zkb_ref
 
+                # Stable import identity (issue #17): the bank's own row
+                # reference. Provenance freezes the pre-map booking text.
+                meta["stable_id"] = f"zkb:{zkb_ref}"
+                meta["raw_desc"] = booking_text
+
                 # Parse date with format DD.MM.YYYY
                 book_date = datetime.strptime(date_str, "%d.%m.%Y").date()
 

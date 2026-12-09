@@ -12,6 +12,8 @@ from beancount.core.data import Directive
 from beancount.core.number import D
 from dateutil.parser import parse
 
+from beancount_importers.stable_id import compose_ids
+
 
 class Importer(beangulp.Importer):
     """An importer for Interactive Brokers Flex Query CSV files."""
@@ -114,6 +116,10 @@ class Importer(beangulp.Importer):
                             "ActivityReport.pdf"
                         )
                         meta["trans_id"] = row["Id"]
+                        # Stable import identity (issue #17): the Flex row id.
+                        # Merged entries compose their member ids below.
+                        meta["stable_id"] = f"ibkr:{row['Id']}"
+                        meta["raw_desc"] = category
                         cashFlow = amount.Amount(D(row["Proceeds"]), row["Currency"])
                         security = row["Security"]
 
@@ -521,8 +527,14 @@ class Importer(beangulp.Importer):
                 total_cash_flow = amount.Amount(
                     D(tax_amount.number + posting_units.number), tax_amount.currency
                 )
+                # The merged entry absorbs the tax row: compose both Flex ids
+                # so neither row's identity is lost (issue #17).
+                merged_meta = dict(entry.meta)
+                merged_meta["stable_id"] = "ibkr:" + compose_ids(
+                    [str(entry.meta["trans_id"]), str(tax[4]["trans_id"])]
+                )
                 entries[index] = data.Transaction(
-                    entry.meta,
+                    merged_meta,
                     entry.date,
                     entry.flag,
                     entry.payee,
@@ -612,9 +624,19 @@ class Importer(beangulp.Importer):
                                 tax[2].number + match_tax[2].number, tax[2].currency
                             )
 
+                            # The synthesized entry merges the two unmatched
+                            # tax rows: compose both Flex ids (issue #17).
+                            synth_meta = dict(tax[4])
+                            synth_meta["stable_id"] = "ibkr:" + compose_ids(
+                                [
+                                    str(tax[4]["trans_id"]),
+                                    str(match_tax[4]["trans_id"]),
+                                ]
+                            )
+
                             entries.append(
                                 data.Transaction(
-                                    tax[4],
+                                    synth_meta,
                                     tax[1],
                                     "*",
                                     "Interactive Brokers",

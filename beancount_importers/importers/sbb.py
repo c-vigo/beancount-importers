@@ -10,6 +10,8 @@ import beangulp
 from beancount.core import amount, data
 from beancount.core.number import D
 
+from beancount_importers.stable_id import occurrence_counter
+
 
 class Importer(beangulp.Importer):
     """An importer for SBB CSV files."""
@@ -55,6 +57,10 @@ class Importer(beangulp.Importer):
         # Handle None existing_entries
         if existing_entries is None:
             existing_entries = []
+
+        # Stable import identity (issue #17): 0-based ticket ordinal within
+        # one order number, in file order.
+        ticket_ordinal = occurrence_counter()
 
         # Read the CSV file
         try:
@@ -181,6 +187,11 @@ class Importer(beangulp.Importer):
                                     filename=path,
                                     lineno=line_number,
                                     kvlist={
+                                        "stable_id": (
+                                            f"sbb:{order_number}/"
+                                            f"{ticket_ordinal(order_number)}"
+                                        ),
+                                        "raw_desc": description,
                                         "orderno": order_number,
                                         "traveller": co_passengers,
                                         "email": email,

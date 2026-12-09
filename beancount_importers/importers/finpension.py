@@ -9,6 +9,8 @@ from beancount.core import amount, data, position
 from beancount.core.number import D
 from dateutil.parser import parse
 
+from beancount_importers.stable_id import normalize_amount
+
 
 class Importer(beangulp.Importer):
     """An importer for FinPension CSV files."""
@@ -20,12 +22,22 @@ class Importer(beangulp.Importer):
         income_account: str,
         fees_account: str,
         securities: dict[str, list[str]],
+        portfolio: str | None = None,
+        expected_first_row: tuple[str, str] | None = None,
+        min_rows: int | None = None,
     ):
         self._filepattern = filepattern
         self._parent_account = parent_account
         self._income_account = income_account
         self._fees_account = fees_account
         self._securities = securities
+        # Stable-id portfolio token (the export carries no portfolio column).
+        self._portfolio = portfolio or ""
+        # Sanity anchors for the cumulative, overwritten-in-place export:
+        # (date, category) of the first data row, and a lower bound on the
+        # data row count.
+        self._expected_first_row = expected_first_row
+        self._min_rows = min_rows
 
     def identify(self, filepath: str | Any) -> bool:
         # Handle both string filepaths and _FileMemo objects from beancount-import
@@ -73,8 +85,37 @@ class Importer(beangulp.Importer):
                 ],
                 delimiter=";",
                 skipinitialspace=False,
+                restkey="_extra",
             )
-            rows = list(reader)[1:]
+            all_rows = list(reader)
+
+        # The parser is positional: a column removal would misparse
+        # silently. Fail loudly instead: the header row must carry exactly
+        # the expected column count and no row may fall short of it.
+        if all_rows and all_rows[0].get("_extra") is not None:
+            raise ValueError(
+                f"Unexpected FinPension CSV column count in {path}: {all_rows[0]}"
+            )
+        for raw_row in all_rows:
+            if raw_row["balance"] is None:
+                raise ValueError(
+                    f"Unexpected FinPension CSV column count in {path}: {raw_row}"
+                )
+        rows = all_rows[1:]
+
+        # Sanity anchors against a shrunken or rewritten cumulative export.
+        if self._expected_first_row is not None and rows:
+            first_row = (rows[0]["date"].strip(), rows[0]["category"].strip())
+            if first_row != self._expected_first_row:
+                raise ValueError(
+                    f"Unexpected first data row in {path}: got {first_row}, "
+                    f"expected {self._expected_first_row}"
+                )
+        if self._min_rows is not None and len(rows) < self._min_rows:
+            raise ValueError(
+                f"FinPension export {path} holds {len(rows)} data rows, "
+                f"expected at least {self._min_rows}"
+            )
 
         for index, row in enumerate(reversed(rows)):
             # Parse
@@ -88,6 +129,14 @@ class Importer(beangulp.Importer):
             meta = data.new_metadata(path, index)
             cashFlow = amount.Amount(D(row["cashFlow"]), "CHF")
             category = row["category"].strip()
+
+            # Stable import identity (issue #17): (date, cashflow) is unique
+            # per portfolio file — no occurrence index needed.
+            meta["stable_id"] = (
+                f"fp:{self._portfolio}:{book_date.isoformat()}:"
+                f"{normalize_amount(row['cashFlow'])}{cashFlow.currency}"
+            )
+            meta["raw_desc"] = category
 
             # Fees, Deposits & Dividends
             if category == "Flat-rate administrative fee":
