@@ -208,6 +208,15 @@ class Importer(beangulp.Importer):
             reader = csv.reader(csvfile, delimiter=";")
             rows = list(reader)
 
+        # The cache contract puts the balance row first, right after the
+        # header. A cache missing it would silently book the first
+        # transaction as the balance and eat it — fail loudly instead.
+        if len(rows) < 2 or len(rows[1]) < 3 or rows[1][2] != "BALANCE":
+            raise ValueError(
+                f"Cache {csv_file} does not carry the BALANCE row as its "
+                f"first data row: {rows[1] if len(rows) > 1 else rows}"
+            )
+
         # Balance
         parsed_balance_date = parse(rows[1][0].strip(), dayfirst=False)
         if isinstance(parsed_balance_date, datetime):

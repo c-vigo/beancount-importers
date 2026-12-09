@@ -9,11 +9,25 @@ from beancount.core import amount, data, position
 from beancount.core.number import D
 from dateutil.parser import parse
 
-from beancount_importers.stable_id import normalize_amount
+from beancount_importers.stable_id import normalize_amount, occurrence_counter
 
 
 class Importer(beangulp.Importer):
     """An importer for FinPension CSV files."""
+
+    # Internal field name -> header text written by the export.
+    EXPECTED_HEADER = {
+        "date": "Date",
+        "category": "Category",
+        "asset": "Asset Name",
+        "ISIN": "ISIN",
+        "shares": "Number of Shares",
+        "currency": "Asset Currency",
+        "fxRate": "Currency Rate",
+        "priceCHF": "Asset Price in CHF",
+        "cashFlow": "Cash Flow",
+        "balance": "Balance",
+    }
 
     def __init__(
         self,
@@ -66,6 +80,14 @@ class Importer(beangulp.Importer):
             or str(filepath)
         )
 
+        # The export carries no portfolio column, so without a token every
+        # portfolio's rows would mint identical ids (issue #17).
+        if not self._portfolio:
+            raise ValueError(
+                "portfolio token required: construct the FinPension importer "
+                "with a non-empty portfolio= argument"
+            )
+
         entries = []
 
         with open(path, encoding="utf-8") as csvfile:
@@ -89,13 +111,23 @@ class Importer(beangulp.Importer):
             )
             all_rows = list(reader)
 
-        # The parser is positional: a column removal would misparse
-        # silently. Fail loudly instead: the header row must carry exactly
-        # the expected column count and no row may fall short of it.
+        # The parser is positional: a column removal or reorder would
+        # misparse silently. Fail loudly instead: the header row must carry
+        # exactly the expected column names and no data row may fall short
+        # of the column count.
         if all_rows and all_rows[0].get("_extra") is not None:
             raise ValueError(
                 f"Unexpected FinPension CSV column count in {path}: {all_rows[0]}"
             )
+        if all_rows:
+            header = [
+                (all_rows[0][field] or "").strip() for field in self.EXPECTED_HEADER
+            ]
+            if header != list(self.EXPECTED_HEADER.values()):
+                raise ValueError(
+                    f"Unexpected FinPension CSV header in {path}: got {header}, "
+                    f"expected {list(self.EXPECTED_HEADER.values())}"
+                )
         for raw_row in all_rows:
             if raw_row["balance"] is None:
                 raise ValueError(
@@ -117,6 +149,10 @@ class Importer(beangulp.Importer):
                 f"expected at least {self._min_rows}"
             )
 
+        # Stable import identity (issue #17): 0-based occurrence index among
+        # rows sharing (date, cashflow), counted in booking order.
+        occurrence = occurrence_counter()
+
         for index, row in enumerate(reversed(rows)):
             # Parse
             parsed_date = parse(row["date"].strip())
@@ -130,11 +166,14 @@ class Importer(beangulp.Importer):
             cashFlow = amount.Amount(D(row["cashFlow"]), "CHF")
             category = row["category"].strip()
 
-            # Stable import identity (issue #17): (date, cashflow) is unique
-            # per portfolio file — no occurrence index needed.
+            # Stable import identity (issue #17): same-day equal-cashflow
+            # rows are disambiguated by a 0-based occurrence index.
+            iso_date = book_date.isoformat()
+            norm_amount = normalize_amount(row["cashFlow"])
+            occ = occurrence((iso_date, norm_amount))
             meta["stable_id"] = (
-                f"fp:{self._portfolio}:{book_date.isoformat()}:"
-                f"{normalize_amount(row['cashFlow'])}{cashFlow.currency}"
+                f"fp:{self._portfolio}:{iso_date}:"
+                f"{norm_amount}{cashFlow.currency}:{occ}"
             )
             meta["raw_desc"] = category
 

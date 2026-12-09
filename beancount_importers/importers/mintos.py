@@ -13,7 +13,11 @@ from beancount.core import amount, data
 from beancount.core.number import D
 from dateutil.parser import parse
 
-from beancount_importers.stable_id import hash_ids
+from beancount_importers.stable_id import (
+    hash_ids,
+    normalize_amount,
+    occurrence_counter,
+)
 
 
 class TransactionType(Enum):
@@ -226,6 +230,21 @@ class Importer(beangulp.Importer):
         last_date: datetime.date | None = None
         last_index: int | None = None
 
+        # Stable import identity (issue #17): real 2020 exports carry rows
+        # with an empty Transaction ID. Those rows get a per-row fallback
+        # token built from their own content — hash_ids would (rightly)
+        # reject an empty member, and a bare "mintos:" id would collide.
+        fallback_occurrence = occurrence_counter()
+
+        def row_id(transaction: Transaction) -> str:
+            if transaction.transaction_id:
+                return transaction.transaction_id
+            row_date = getattr(transaction, "date", None)
+            date_token = row_date.isoformat() if row_date is not None else ""
+            amount_token = normalize_amount(transaction.value)
+            occ = fallback_occurrence((date_token, amount_token))
+            return f"{date_token}:{amount_token}:{occ}"
+
         with open(path, encoding="utf-8") as csvfile:
             reader = csv.DictReader(
                 csvfile,
@@ -247,7 +266,7 @@ class Importer(beangulp.Importer):
                 # rows may carry no Date, so last_date is left untouched.
                 if transaction.type == TransactionType.Repurchase:
                     accumulated_cashflow = accumulated_cashflow + transaction.value
-                    member_ids.append(transaction.transaction_id)
+                    member_ids.append(row_id(transaction))
                     continue
 
                 # Accumulate?
@@ -256,17 +275,17 @@ class Importer(beangulp.Importer):
                     TransactionType.Dividend,
                 ]:
                     accumulated_interest = accumulated_interest + transaction.value
-                    member_ids.append(transaction.transaction_id)
+                    member_ids.append(row_id(transaction))
                     last_date = transaction.date
                     continue
                 if transaction.type == TransactionType.Fees:
                     accumulated_fees = accumulated_fees + transaction.value
-                    member_ids.append(transaction.transaction_id)
+                    member_ids.append(row_id(transaction))
                     last_date = transaction.date
                     continue
                 if transaction.type in [TransactionType.Buy, TransactionType.Sell]:
                     accumulated_cashflow = accumulated_cashflow + transaction.value
-                    member_ids.append(transaction.transaction_id)
+                    member_ids.append(row_id(transaction))
                     last_date = transaction.date
                     continue
 
@@ -325,9 +344,10 @@ class Importer(beangulp.Importer):
                         )
                     )
 
-                # Stable import identity (issue #17): the row's own id.
+                # Stable import identity (issue #17): the row's own id, or
+                # its content fallback when the export left the id empty.
                 dw_meta = data.new_metadata(path, last_index)
-                dw_meta["stable_id"] = f"mintos:{transaction.transaction_id}"
+                dw_meta["stable_id"] = f"mintos:{row_id(transaction)}"
                 dw_meta["raw_desc"] = transaction.details
                 entries.append(
                     data.Transaction(

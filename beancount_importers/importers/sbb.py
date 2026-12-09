@@ -10,7 +10,7 @@ import beangulp
 from beancount.core import amount, data
 from beancount.core.number import D
 
-from beancount_importers.stable_id import occurrence_counter
+from beancount_importers.stable_id import normalize_amount, occurrence_counter
 
 
 class Importer(beangulp.Importer):
@@ -59,7 +59,7 @@ class Importer(beangulp.Importer):
             existing_entries = []
 
         # Stable import identity (issue #17): 0-based ticket ordinal within
-        # one order number, in file order.
+        # one (order number, normalized price) group, in file order.
         ticket_ordinal = occurrence_counter()
 
         # Read the CSV file
@@ -180,44 +180,6 @@ class Importer(beangulp.Importer):
                             else "SBB Ticket"
                         )
 
-                        # Create transaction
-                        entries.append(
-                            data.Transaction(
-                                data.new_metadata(
-                                    filename=path,
-                                    lineno=line_number,
-                                    kvlist={
-                                        "stable_id": (
-                                            f"sbb:{order_number}/"
-                                            f"{ticket_ordinal(order_number)}"
-                                        ),
-                                        "raw_desc": description,
-                                        "orderno": order_number,
-                                        "traveller": co_passengers,
-                                        "email": email,
-                                        "travel_date": travel_date_str,
-                                        "tariff": tariff,
-                                        "route": route,
-                                    },
-                                ),
-                                order_date,
-                                "*",
-                                "SBB",
-                                description,
-                                data.EMPTY_SET,
-                                data.EMPTY_SET,
-                                [
-                                    data.Posting(
-                                        self._account,
-                                        amount.Amount(-price, "CHF"),
-                                        None,
-                                        None,
-                                        None,
-                                        None,
-                                    )
-                                ],
-                            )
-                        )
                     except (ValueError, KeyError, IndexError) as e:
                         warnings.warn(
                             (f"Error parsing row {line_number} from file {path}: {e}"),
@@ -225,12 +187,63 @@ class Importer(beangulp.Importer):
                         )
                         continue
 
+                    # Stable import identity (issue #17), built outside the
+                    # per-row warn-and-continue net: a bookable ticket row
+                    # with no order number must fail loudly, never be
+                    # silently dropped or collide on "sbb:".
+                    if not order_number:
+                        raise ValueError(
+                            f"Empty order number in row {line_number} of file {path}"
+                        )
+                    norm_price = normalize_amount(price_str)
+                    ordinal = ticket_ordinal((order_number, norm_price))
+                    entries.append(
+                        data.Transaction(
+                            data.new_metadata(
+                                filename=path,
+                                lineno=line_number,
+                                kvlist={
+                                    "stable_id": (
+                                        f"sbb:{order_number}/{norm_price}/{ordinal}"
+                                    ),
+                                    "raw_desc": description,
+                                    "orderno": order_number,
+                                    "traveller": co_passengers,
+                                    "email": email,
+                                    "travel_date": travel_date_str,
+                                    "tariff": tariff,
+                                    "route": route,
+                                },
+                            ),
+                            order_date,
+                            "*",
+                            "SBB",
+                            description,
+                            data.EMPTY_SET,
+                            data.EMPTY_SET,
+                            [
+                                data.Posting(
+                                    self._account,
+                                    amount.Amount(-price, "CHF"),
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                )
+                            ],
+                        )
+                    )
+
         except FileNotFoundError:
             warnings.warn(
                 f"CSV file not found: {path}",
                 stacklevel=2,
             )
             return entries
+        except ValueError:
+            # Stable-id integrity errors (e.g. an empty order number) must
+            # stay loud, never degrade into a warning.
+            raise
         except Exception as e:
             warnings.warn(
                 f"Error reading CSV file {path}: {e}",

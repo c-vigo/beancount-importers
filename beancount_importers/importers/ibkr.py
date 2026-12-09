@@ -96,6 +96,29 @@ class Importer(beangulp.Importer):
                     delimiter=",",
                 )
                 rows = list[dict[str | Any, str | Any]](reader)
+
+                # The Flex CSV is headerless, so the positional field mapping
+                # cannot be checked against a header. Validate the structure
+                # on the first data row instead: the Id column must be all
+                # digits and the Date column must parse as a date — a
+                # shuffled or reshaped export must fail loudly.
+                if rows:
+                    first_id = (rows[0].get("Id") or "").strip()
+                    first_date = (rows[0].get("Date") or "").strip()
+                    if not first_id.isdigit():
+                        raise ValueError(
+                            f"Unexpected IBKR Flex CSV structure in {path}: "
+                            f"first Id column value {first_id!r} is not numeric"
+                        )
+                    try:
+                        parse(first_date)
+                    except (ValueError, OverflowError) as exc:
+                        raise ValueError(
+                            f"Unexpected IBKR Flex CSV structure in {path}: "
+                            f"first Date column value {first_date!r} "
+                            "does not parse as a date"
+                        ) from exc
+
                 for index, row in enumerate[dict[str | Any, str | Any]](rows, start=1):
                     try:
                         # Parse

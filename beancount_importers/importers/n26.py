@@ -100,7 +100,11 @@ class Importer(beangulp.Importer):
                 norm_amount = normalize_amount(row["Amount (EUR)"])
                 occ = occurrence((iso_date, norm_amount, "EUR"))
                 meta["stable_id"] = f"n26:{token}:{iso_date}:{norm_amount}EUR:{occ}"
-                meta["raw_desc"] = row["Payment Reference"] or ""
+                # Provenance: the raw description and the raw partner name
+                # (the payee drift source), both stripped like the booked
+                # payee/narration so whitespace drift cannot split them.
+                meta["raw_desc"] = (row["Payment Reference"] or "").strip()
+                meta["raw_payee"] = payee
 
                 entries.append(
                     data.Transaction(
