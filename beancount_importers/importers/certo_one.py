@@ -13,6 +13,8 @@ from beancount.core.number import D
 from dateutil.parser import parse
 from pypdf import PdfReader
 
+from beancount_importers.stable_id import normalize_amount, occurrence_counter
+
 # Header of the transaction table, repeated on every page it spans.
 TRANSACTION_HEADER_RE = re.compile(r"Verbucht am\s+Beschreibung")
 # Closing balance. The amount is captured too, because the balance sometimes
@@ -206,6 +208,15 @@ class Importer(beangulp.Importer):
             reader = csv.reader(csvfile, delimiter=";")
             rows = list(reader)
 
+        # The cache contract puts the balance row first, right after the
+        # header. A cache missing it would silently book the first
+        # transaction as the balance and eat it — fail loudly instead.
+        if len(rows) < 2 or len(rows[1]) < 3 or rows[1][2] != "BALANCE":
+            raise ValueError(
+                f"Cache {csv_file} does not carry the BALANCE row as its "
+                f"first data row: {rows[1] if len(rows) > 1 else rows}"
+            )
+
         # Balance
         parsed_balance_date = parse(rows[1][0].strip(), dayfirst=False)
         if isinstance(parsed_balance_date, datetime):
@@ -225,6 +236,12 @@ class Importer(beangulp.Importer):
             )
         )
 
+        # Stable import identity (issue #17): the statement month is the
+        # month of the closing day — the cached balance row holds the day
+        # AFTER the closing day, so step one day back.
+        statement_month = (balance_date - timedelta(days=1)).strftime("%Y-%m")
+        occurrence = occurrence_counter()
+
         # Transactions
         for row in rows[2:]:
             parsed_date = parse(row[0].strip(), dayfirst=False)
@@ -237,6 +254,14 @@ class Importer(beangulp.Importer):
             cash_flow = D(row[1])
             beschreibung = row[2]
             meta = data.new_metadata(path, 0)
+
+            iso_date = transaction_date.isoformat()
+            norm_amount = normalize_amount(row[1])
+            occ = occurrence((iso_date, norm_amount))
+            meta["stable_id"] = (
+                f"certo:{statement_month}:{iso_date}:{norm_amount}:{occ}"
+            )
+            meta["raw_desc"] = beschreibung
 
             payee = ""
             narration = beschreibung

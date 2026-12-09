@@ -31,6 +31,7 @@ class TestFinPensionImporter:
             "Income:FinPension",
             "Expenses:FinPension:Fees",
             get_simplified_securities(),
+            portfolio="P5",
         )
 
     @pytest.fixture  # type: ignore[misc]
@@ -384,6 +385,204 @@ class TestFinPensionImporter:
         try:
             # Should raise ValueError for invalid date
             with pytest.raises((ValueError, TypeError)):
+                importer.extract(temp_file, [])
+        finally:
+            os.unlink(temp_file)
+
+
+class TestFinPensionStableId:
+    """Stable import IDs, raw provenance and extraction-time sanity checks
+    on FinPension entries (issue #17).
+
+    Recipe: ``fp:<portfolio>:<date>:<signed cashflow><ccy>:<occ>`` with
+    ``occ`` the 0-based occurrence index among rows sharing (date, cashflow)
+    in booking order. The portfolio token comes from the ``portfolio`` ctor
+    argument (the export itself carries no portfolio column); extraction
+    without one raises ValueError, because every portfolio's rows would mint
+    identical ids. Two further optional ctor arguments harden extraction of
+    the cumulative, overwritten-in-place export: ``expected_first_row`` pins
+    (date, category) of the first data row of the file, ``min_rows`` pins a
+    lower bound on the data row count; a violation of either raises
+    ValueError.
+    """
+
+    @pytest.fixture  # type: ignore[misc]
+    def importer(self) -> Importer:
+        """Create an importer carrying the proposed portfolio token."""
+        return Importer(
+            r"FinPension.*\.csv$",
+            "Assets:FinPension:P2",
+            "Income:FinPension",
+            "Expenses:FinPension:Fees",
+            get_simplified_securities(),
+            portfolio="P2",
+        )
+
+    @pytest.fixture  # type: ignore[misc]
+    def sample_csv_file(self) -> str:
+        """Get the path to the simplified sample CSV file."""
+        csv_path = "tests/finpension/FinPension_Sample.csv"
+        if not os.path.exists(csv_path):
+            pytest.skip(f"Sample CSV file not found: {csv_path}")
+        return csv_path
+
+    def test_stable_id_recipe(self, importer: Importer, sample_csv_file: str) -> None:
+        """fp:<portfolio>:<date>:<signed cashflow><ccy>:<occ>."""
+        entries = importer.extract(sample_csv_file, [])
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+
+        deposit = next(t for t in transactions if t.narration == "Deposit")
+        dividend = next(
+            t for t in transactions if t.narration == "Dividends TestFundCHF"
+        )
+        buy = next(t for t in transactions if t.narration == "Buy TestFundCHF")
+
+        assert deposit.meta["stable_id"] == "fp:P2:2023-01-01:1000.00CHF:0"
+        assert dividend.meta["stable_id"] == "fp:P2:2023-03-15:10.00CHF:0"
+        assert buy.meta["stable_id"] == "fp:P2:2023-01-15:-500.00CHF:0"
+
+    def test_same_day_equal_cashflow_rows_get_distinct_ids(
+        self, importer: Importer
+    ) -> None:
+        """Two same-day equal deposits must not share one identity."""
+        content = (
+            'Date;Category;"Asset Name";ISIN;"Number of Shares";'
+            '"Asset Currency";"Currency Rate";"Asset Price in CHF";'
+            '"Cash Flow";Balance\n'
+            "2023-01-01;Deposit;;;;CHF;1.0000000000;;500.000000;500.000000\n"
+            "2023-01-01;Deposit;;;;CHF;1.0000000000;;500.000000;1000.000000\n"
+        )
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".csv", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(content)
+            temp_file = f.name
+        try:
+            entries = importer.extract(temp_file, [])
+            transactions = [e for e in entries if isinstance(e, data.Transaction)]
+            assert sorted(t.meta["stable_id"] for t in transactions) == [
+                "fp:P2:2023-01-01:500.00CHF:0",
+                "fp:P2:2023-01-01:500.00CHF:1",
+            ]
+        finally:
+            os.unlink(temp_file)
+
+    def test_missing_portfolio_token_raises(self, sample_csv_file: str) -> None:
+        """Extraction without a portfolio token must fail loudly."""
+        importer = Importer(
+            r"FinPension.*\.csv$",
+            "Assets:FinPension:P2",
+            "Income:FinPension",
+            "Expenses:FinPension:Fees",
+            get_simplified_securities(),
+        )
+        with pytest.raises(ValueError, match="portfolio token required"):
+            importer.extract(sample_csv_file, [])
+
+    def test_raw_desc_is_the_category_column(
+        self, importer: Importer, sample_csv_file: str
+    ) -> None:
+        """raw_desc freezes the raw category text, not the built narration."""
+        entries = importer.extract(sample_csv_file, [])
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+
+        dividend = next(
+            t for t in transactions if t.narration == "Dividends TestFundCHF"
+        )
+        assert dividend.meta["raw_desc"] == "Dividend"
+
+    def test_stable_ids_unique_and_nonempty(
+        self, importer: Importer, sample_csv_file: str
+    ) -> None:
+        """Every transaction carries a unique, non-empty stable_id."""
+        entries = importer.extract(sample_csv_file, [])
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+        assert len(transactions) > 0
+
+        ids = [t.meta["stable_id"] for t in transactions]
+        assert all(isinstance(i, str) and i.startswith("fp:") for i in ids)
+        assert len(ids) == len(set(ids))
+        assert all("raw_desc" in t.meta for t in transactions)
+
+    def test_sanity_checks_pass_on_a_conforming_file(
+        self, sample_csv_file: str
+    ) -> None:
+        """A file matching the configured anchors extracts normally."""
+        importer = Importer(
+            r"FinPension.*\.csv$",
+            "Assets:FinPension:P2",
+            "Income:FinPension",
+            "Expenses:FinPension:Fees",
+            get_simplified_securities(),
+            portfolio="P2",
+            expected_first_row=("2023-01-01", "Deposit"),
+            min_rows=8,
+        )
+        entries = importer.extract(sample_csv_file, [])
+        assert len(entries) > 0
+
+    def test_unexpected_first_row_raises(self, sample_csv_file: str) -> None:
+        """A first data row differing from the pinned anchor fails loudly."""
+        importer = Importer(
+            r"FinPension.*\.csv$",
+            "Assets:FinPension:P2",
+            "Income:FinPension",
+            "Expenses:FinPension:Fees",
+            get_simplified_securities(),
+            portfolio="P2",
+            expected_first_row=("2022-12-31", "Deposit"),
+        )
+        with pytest.raises(ValueError):
+            importer.extract(sample_csv_file, [])
+
+    def test_row_count_below_minimum_raises(self, sample_csv_file: str) -> None:
+        """A shrunken cumulative file fails loudly instead of re-booking."""
+        importer = Importer(
+            r"FinPension.*\.csv$",
+            "Assets:FinPension:P2",
+            "Income:FinPension",
+            "Expenses:FinPension:Fees",
+            get_simplified_securities(),
+            portfolio="P2",
+            min_rows=100,
+        )
+        with pytest.raises(ValueError):
+            importer.extract(sample_csv_file, [])
+
+    def test_wrong_column_count_raises(self, importer: Importer) -> None:
+        """A header with a missing column must not misparse silently."""
+        content = (
+            'Date;Category;"Asset Name";ISIN;"Number of Shares";'
+            '"Asset Currency";"Currency Rate";"Asset Price in CHF";'
+            '"Cash Flow"\n'
+            "2023-01-01;Deposit;;;;CHF;1.0000000000;;1000.000000\n"
+        )
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".csv", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(content)
+            temp_path = f.name
+        try:
+            with pytest.raises(ValueError):
+                importer.extract(temp_path, [])
+        finally:
+            os.unlink(temp_path)
+
+    def test_renamed_header_column_raises(self, importer: Importer) -> None:
+        """A right-count header with wrong names must not misparse silently."""
+        content = (
+            'Date;Category;"Asset Name";ISIN;"Number of Shares";'
+            '"Asset Currency";"Currency Rate";"Asset Price in CHF";'
+            'Balance;"Cash Flow"\n'
+            "2023-01-01;Deposit;;;;CHF;1.0000000000;;1000.000000;1000.000000\n"
+        )
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".csv", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(content)
+            temp_file = f.name
+        try:
+            with pytest.raises(ValueError, match="header"):
                 importer.extract(temp_file, [])
         finally:
             os.unlink(temp_file)

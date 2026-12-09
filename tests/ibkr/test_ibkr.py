@@ -5,7 +5,8 @@ import tempfile
 from datetime import date
 
 import pytest
-from beancount.core import data
+from beancount.core import amount, data
+from beancount.core.number import D
 
 from beancount_importers.importers.ibkr import Importer
 
@@ -456,7 +457,12 @@ class TestIBKRImporter:
             os.unlink(temp_path)
 
     def test_extract_invalid_date(self, importer: Importer) -> None:
-        """Test that extract handles invalid dates gracefully."""
+        """An unparsable Date on the first data row is a structural error.
+
+        The Flex CSV is headerless, so a bad first-row Date is
+        indistinguishable from a reshaped export and must fail loudly
+        (issue #17). Later rows keep the warn-and-skip behaviour.
+        """
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".csv", delete=False, encoding="utf-8"
         ) as f:
@@ -467,10 +473,52 @@ class TestIBKRImporter:
             temp_path = f.name
 
         try:
+            with pytest.raises(ValueError, match="Date"):
+                importer.extract(temp_path)
+        finally:
+            os.unlink(temp_path)
+
+    def test_invalid_date_beyond_the_first_row_still_warns_and_skips(
+        self, importer: Importer
+    ) -> None:
+        """Row-level tolerance survives the first-row structural check."""
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".csv", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(
+                '"10000000005","2024-01-25","Deposits/Withdrawals","CHF",'
+                '"4000","","","","","",""\n'
+                '"10000000006","invalid-date","BUY","USD","-563.10","VEA",'
+                '"12","563.45","46.925","-0.35","USD"\n'
+            )
+            temp_path = f.name
+
+        try:
             with pytest.warns(UserWarning):
                 entries = importer.extract(temp_path)
-                # Should skip invalid row
-                assert len(entries) == 0
+            assert len(entries) == 1
+        finally:
+            os.unlink(temp_path)
+
+    def test_shuffled_columns_raise(self, importer: Importer) -> None:
+        """A reshaped headerless Flex export must not misparse silently.
+
+        With Date and Id leading instead of Id, the first cell is not
+        numeric: structural validation fails loudly instead of booking
+        garbage.
+        """
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".csv", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(
+                '"2024-01-25","10000000005","Deposits/Withdrawals","CHF",'
+                '"4000","","","","","",""\n'
+            )
+            temp_path = f.name
+
+        try:
+            with pytest.raises(ValueError, match="Id"):
+                importer.extract(temp_path)
         finally:
             os.unlink(temp_path)
 
@@ -570,3 +618,171 @@ class TestIBKRImporter:
             f"but got {len(transaction_entries)}. "
             "This suggests rows are being skipped."
         )
+
+
+class TestIbkrStableId:
+    """Stable import IDs and raw provenance on IBKR entries (issue #17).
+
+    Recipe: ``ibkr:<Flex Id>``. An entry merged from several Flex rows — a
+    dividend that absorbed its withholding-tax row, or the synthesized
+    reimbursement/re-calculation pair — composes ALL member row ids, sorted
+    and ``+``-joined.
+    """
+
+    @pytest.fixture  # type: ignore[misc]
+    def importer(self) -> Importer:
+        """Create an importer instance."""
+        return Importer(
+            r"IBKR.*\.csv$",
+            "Assets:Investment:IBKR",
+            "Income:Investment:IBKR",
+            "Assets:Investment:IBKR:Tax",
+            "Expenses:Investment:IBKR:Fees",
+            "Main",
+        )
+
+    @pytest.fixture  # type: ignore[misc]
+    def sample_csv_file(self) -> str:
+        """Get the path to the sample CSV file."""
+        csv_path = "tests/ibkr/IBKR_Sample.csv"
+        if not os.path.exists(csv_path):
+            pytest.skip(f"CSV file not found: {csv_path}")
+        return csv_path
+
+    def _extract(
+        self,
+        importer: Importer,
+        content: str,
+        existing_entries: data.Entries | None = None,
+    ) -> data.Entries:
+        """Extract entries from inline CSV content via a temporary file."""
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".csv", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(content)
+            temp_path = f.name
+        try:
+            return importer.extract(temp_path, existing_entries)
+        finally:
+            os.unlink(temp_path)
+
+    def test_plain_row_stable_id_is_the_flex_id(
+        self, importer: Importer, sample_csv_file: str
+    ) -> None:
+        """ibkr:<Flex Id>, and the existing trans_id metadata remains."""
+        entries = importer.extract(sample_csv_file)
+        deposit = next(
+            e
+            for e in entries
+            if isinstance(e, data.Transaction)
+            and e.meta.get("trans_id") == "10000000005"
+        )
+
+        assert deposit.meta["stable_id"] == "ibkr:10000000005"
+        assert deposit.meta["trans_id"] == "10000000005"
+
+    def test_merged_dividend_composes_both_flex_ids(self, importer: Importer) -> None:
+        """A dividend that absorbed its tax row keeps BOTH row ids.
+
+        The merge loop reuses only the dividend's metadata today; the tax
+        row's Flex Id must be threaded through into the composed id.
+        """
+        content = (
+            '"20000000002","2024-06-10","Dividends","USD","50.00","AAA",'
+            '"","","","",""\n'
+            '"20000000001","2024-06-10","Withholding Tax","USD","-7.50","AAA",'
+            '"","","","",""\n'
+        )
+        entries = self._extract(importer, content)
+        dividend = next(
+            e
+            for e in entries
+            if isinstance(e, data.Transaction) and e.narration == "Dividends AAA"
+        )
+
+        assert dividend.meta["stable_id"] == "ibkr:20000000001+20000000002"
+
+    def test_synthesized_tax_pair_composes_both_flex_ids(
+        self, importer: Importer
+    ) -> None:
+        """The two-unmatched-tax synthesis path composes both row ids."""
+        content = (
+            '"30000000005","2024-07-01","Withholding Tax","USD","7.50","AAA",'
+            '"","","","",""\n'
+            '"30000000002","2024-07-01","Withholding Tax","USD","-7.49","AAA",'
+            '"","","","",""\n'
+        )
+        # The ledger already holds the original dividend whose tax posting
+        # matches the reimbursement, as the synthesis path requires.
+        existing: data.Entries = [
+            data.Transaction(
+                data.new_metadata("ledger.beancount", 0),
+                date(2024, 6, 10),
+                "*",
+                "Interactive Brokers",
+                "Dividends AAA",
+                data.EMPTY_SET,
+                data.EMPTY_SET,
+                [
+                    data.Posting(
+                        importer.cash_account,
+                        amount.Amount(D("42.50"), "USD"),
+                        None,
+                        None,
+                        None,
+                        None,
+                    ),
+                    data.Posting(
+                        "Income:Investment:IBKR:AAA:Dividends",
+                        amount.Amount(D("-50.00"), "USD"),
+                        None,
+                        None,
+                        None,
+                        None,
+                    ),
+                    data.Posting(
+                        importer.tax_account,
+                        amount.Amount(D("7.50"), "USD"),
+                        None,
+                        None,
+                        None,
+                        None,
+                    ),
+                ],
+            )
+        ]
+        entries = self._extract(importer, content, existing)
+        synthesized = next(
+            e
+            for e in entries
+            if isinstance(e, data.Transaction) and e.narration == "Dividends AAA"
+        )
+
+        assert synthesized.meta["stable_id"] == "ibkr:30000000002+30000000005"
+
+    def test_raw_desc_is_the_type_column(
+        self, importer: Importer, sample_csv_file: str
+    ) -> None:
+        """The Flex export has no free text; raw_desc pins the Type column."""
+        entries = importer.extract(sample_csv_file)
+        deposit = next(
+            e
+            for e in entries
+            if isinstance(e, data.Transaction)
+            and e.meta.get("trans_id") == "10000000005"
+        )
+
+        assert deposit.meta["raw_desc"] == "Deposits/Withdrawals"
+
+    def test_stable_ids_unique_and_nonempty(
+        self, importer: Importer, sample_csv_file: str
+    ) -> None:
+        """Every transaction carries a unique, non-empty stable_id."""
+        entries = importer.extract(sample_csv_file)
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+        assert len(transactions) > 0
+
+        ids = [t.meta["stable_id"] for t in transactions]
+        assert all(isinstance(i, str) and i.startswith("ibkr:") for i in ids)
+        assert len(ids) == len(set(ids))
+        assert all("raw_desc" in t.meta for t in transactions)

@@ -1,4 +1,5 @@
 import csv
+import io
 import re
 from datetime import date, datetime
 from typing import Any
@@ -7,6 +8,8 @@ import beangulp
 from beancount.core import amount, data
 from beancount.core.number import D
 from dateutil.parser import parse
+
+from beancount_importers.stable_id import normalize_amount, occurrence_counter
 
 
 class Importer(beangulp.Importer):
@@ -58,6 +61,18 @@ class Importer(beangulp.Importer):
         with open(path, encoding="utf8") as csvfile:
             reader = csv.DictReader(csvfile)
             rows = list(reader)
+            fieldnames = reader.fieldnames
+
+        # Validate the header against the pinned one: DictReader silently
+        # survives a column reorder, so fail loudly instead.
+        expected_fields = next(csv.reader(io.StringIO(self.CSV_HEADER)))
+        if rows and fieldnames is not None and list(fieldnames) != expected_fields:
+            raise ValueError(
+                f"Unexpected N26 CSV header in {path}: "
+                f"got {list(fieldnames)}, expected {expected_fields}"
+            )
+
+        occurrence = occurrence_counter()
 
         for index, row in enumerate(rows):
             try:
@@ -76,6 +91,20 @@ class Importer(beangulp.Importer):
                 )
                 units = amount.Amount(D(row["Amount (EUR)"]), "EUR")
                 cost = None
+
+                # Stable import identity (issue #17): account token from the
+                # export itself, date, signed normalized amount, and the
+                # 0-based occurrence index among same-key rows from file top.
+                token = row["Account Name"].strip()
+                iso_date = book_date.isoformat()
+                norm_amount = normalize_amount(row["Amount (EUR)"])
+                occ = occurrence((iso_date, norm_amount, "EUR"))
+                meta["stable_id"] = f"n26:{token}:{iso_date}:{norm_amount}EUR:{occ}"
+                # Provenance: the raw description and the raw partner name
+                # (the payee drift source), both stripped like the booked
+                # payee/narration so whitespace drift cannot split them.
+                meta["raw_desc"] = (row["Payment Reference"] or "").strip()
+                meta["raw_payee"] = payee
 
                 entries.append(
                     data.Transaction(

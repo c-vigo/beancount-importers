@@ -8,6 +8,8 @@ import beangulp
 from beancount.core import amount, data
 from beancount.core.number import D
 
+from beancount_importers.stable_id import normalize_amount, occurrence_counter
+
 
 class ZkbCSVImporter(beangulp.Importer):
     """An importer for ZKB CSV files."""
@@ -64,6 +66,11 @@ class ZkbCSVImporter(beangulp.Importer):
             reader = csv.DictReader(csvfile, delimiter=";")
             rows = list(reader)
 
+        # Stable import identity (issue #17): fallback occurrence index for
+        # amount-carrying rows whose ZKB reference is empty, so they cannot
+        # all collide on a bare "zkb:".
+        fallback_occurrence = occurrence_counter()
+
         for index, row in enumerate(rows):
             try:
                 # Get field values - handle quoted and unquoted column names
@@ -94,6 +101,9 @@ class ZkbCSVImporter(beangulp.Importer):
                 if zkb_ref:
                     meta_posting["zkb_reference"] = zkb_ref
 
+                # Provenance freezes the pre-map booking text (issue #17).
+                meta["raw_desc"] = booking_text
+
                 # Parse date with format DD.MM.YYYY
                 book_date = datetime.strptime(date_str, "%d.%m.%Y").date()
 
@@ -120,12 +130,24 @@ class ZkbCSVImporter(beangulp.Importer):
                         pass
 
                 if debit_amount is not None and debit_amount != 0:
-                    cash_flow = amount.Amount(-debit_amount, currency)
+                    signed_amount = -debit_amount
                 elif credit_amount is not None and credit_amount != 0:
-                    cash_flow = amount.Amount(credit_amount, currency)
+                    signed_amount = credit_amount
                 else:
                     # Skip rows with no valid amount
                     continue
+                cash_flow = amount.Amount(signed_amount, currency)
+
+                # Stable import identity (issue #17): the bank's own row
+                # reference; when the export leaves it empty, a content
+                # fallback over (date, signed amount, occurrence) instead.
+                if zkb_ref:
+                    meta["stable_id"] = f"zkb:{zkb_ref}"
+                else:
+                    iso_date = book_date.isoformat()
+                    norm_amount = normalize_amount(signed_amount)
+                    occ = fallback_occurrence((iso_date, norm_amount))
+                    meta["stable_id"] = f"zkb:{iso_date}:{norm_amount}:{occ}"
 
                 entries.append(
                     data.Transaction(

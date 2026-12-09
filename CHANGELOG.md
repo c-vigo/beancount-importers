@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Stable import-ID provenance on every extracted entry**
+  ([#17](https://github.com/c-vigo/beancount-importers/issues/17)) — each
+  transaction now carries a deterministic, description-free `stable_id`
+  metadata key (per-importer recipes built from the export's own identifiers,
+  timestamps, and amounts, plus an occurrence index where content keys can
+  repeat; merged entries compose or hash their member row ids, and rows whose
+  export id is empty fall back to a content token instead of colliding) plus
+  a `raw_desc` key freezing the pre-rewrite bank text (n26 also freezes
+  `raw_payee`), backed by a shared `beancount_importers.stable_id` helper
+  module whose normalizers reject unparsable amounts and unknown timestamp
+  formats loudly. New optional constructor arguments: `stable_token`
+  (revolut) and `expected_first_row`, `min_rows` (finpension).
+- **Parser hardening**
+  ([#17](https://github.com/c-vigo/beancount-importers/issues/17)) — n26
+  validates its pinned header, revolut rejects wrong column counts and
+  missing header rows, pads single-digit hours and bare decimals before
+  values enter an id and matches the State column case-insensitively, mintos
+  accepts both id-column spellings (`Transaction ID` / `TransactionID`),
+  finpension gains header-name and column-count validation plus
+  first-row/row-count sanity anchors for its cumulative,
+  overwritten-in-place export, ibkr validates the structure of its
+  headerless Flex CSV on the first data row, certo_one refuses a parse
+  cache missing its BALANCE row, and sbb rejects bookable rows with an
+  empty order number.
 - **`opencv-python-headless` as an explicit runtime dependency** — `camelot`
   imports `cv2` at module load, but `camelot-py` declares opencv only under its
   `cv`/`base` extras, so it had only ever been present in `uv.lock`
@@ -16,6 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING: the FinPension importer requires a `portfolio` token**
+  ([#17](https://github.com/c-vigo/beancount-importers/issues/17)) — the
+  export carries no portfolio column, so without a token every portfolio's
+  rows would mint identical stable ids; `extract()` now raises `ValueError`
+  unless the importer is constructed with a non-empty `portfolio=` argument.
 - **Development environment migrated to vigOS devkit 1.11.1** — a Nix flake +
   `direnv` dev-shell replaces the devcontainer, with flake-generated pre-commit
   hooks, `just` recipes, and GitHub Actions CI (lint, test, commit checks).

@@ -12,6 +12,8 @@ from beancount.core.data import Directive
 from beancount.core.number import D
 from dateutil.parser import parse
 
+from beancount_importers.stable_id import compose_ids
+
 
 class Importer(beangulp.Importer):
     """An importer for Interactive Brokers Flex Query CSV files."""
@@ -94,6 +96,29 @@ class Importer(beangulp.Importer):
                     delimiter=",",
                 )
                 rows = list[dict[str | Any, str | Any]](reader)
+
+                # The Flex CSV is headerless, so the positional field mapping
+                # cannot be checked against a header. Validate the structure
+                # on the first data row instead: the Id column must be all
+                # digits and the Date column must parse as a date — a
+                # shuffled or reshaped export must fail loudly.
+                if rows:
+                    first_id = (rows[0].get("Id") or "").strip()
+                    first_date = (rows[0].get("Date") or "").strip()
+                    if not first_id.isdigit():
+                        raise ValueError(
+                            f"Unexpected IBKR Flex CSV structure in {path}: "
+                            f"first Id column value {first_id!r} is not numeric"
+                        )
+                    try:
+                        parse(first_date)
+                    except (ValueError, OverflowError) as exc:
+                        raise ValueError(
+                            f"Unexpected IBKR Flex CSV structure in {path}: "
+                            f"first Date column value {first_date!r} "
+                            "does not parse as a date"
+                        ) from exc
+
                 for index, row in enumerate[dict[str | Any, str | Any]](rows, start=1):
                     try:
                         # Parse
@@ -114,6 +139,10 @@ class Importer(beangulp.Importer):
                             "ActivityReport.pdf"
                         )
                         meta["trans_id"] = row["Id"]
+                        # Stable import identity (issue #17): the Flex row id.
+                        # Merged entries compose their member ids below.
+                        meta["stable_id"] = f"ibkr:{row['Id']}"
+                        meta["raw_desc"] = category
                         cashFlow = amount.Amount(D(row["Proceeds"]), row["Currency"])
                         security = row["Security"]
 
@@ -521,8 +550,14 @@ class Importer(beangulp.Importer):
                 total_cash_flow = amount.Amount(
                     D(tax_amount.number + posting_units.number), tax_amount.currency
                 )
+                # The merged entry absorbs the tax row: compose both Flex ids
+                # so neither row's identity is lost (issue #17).
+                merged_meta = dict(entry.meta)
+                merged_meta["stable_id"] = "ibkr:" + compose_ids(
+                    [str(entry.meta["trans_id"]), str(tax[4]["trans_id"])]
+                )
                 entries[index] = data.Transaction(
-                    entry.meta,
+                    merged_meta,
                     entry.date,
                     entry.flag,
                     entry.payee,
@@ -612,9 +647,19 @@ class Importer(beangulp.Importer):
                                 tax[2].number + match_tax[2].number, tax[2].currency
                             )
 
+                            # The synthesized entry merges the two unmatched
+                            # tax rows: compose both Flex ids (issue #17).
+                            synth_meta = dict(tax[4])
+                            synth_meta["stable_id"] = "ibkr:" + compose_ids(
+                                [
+                                    str(tax[4]["trans_id"]),
+                                    str(match_tax[4]["trans_id"]),
+                                ]
+                            )
+
                             entries.append(
                                 data.Transaction(
-                                    tax[4],
+                                    synth_meta,
                                     tax[1],
                                     "*",
                                     "Interactive Brokers",

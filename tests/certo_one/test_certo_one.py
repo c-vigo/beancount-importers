@@ -437,6 +437,10 @@ class TestCertoOnePDFParsing:
         # "cannot unpack non-iterable NoneType object"
         # from camelot's bbox_from_textlines function
 
+        pdf_path = "tests/certo_one/CertoOne_Sample.pdf"
+        if not os.path.exists(pdf_path):
+            pytest.skip(f"Sample PDF file not found: {pdf_path}")
+
         # Create a PDF that might cause the bbox unpacking error
         # by mocking camelot to raise the specific TypeError
         import unittest.mock
@@ -460,7 +464,7 @@ class TestCertoOnePDFParsing:
                 with pytest.raises(
                     TypeError, match="cannot unpack non-iterable NoneType object"
                 ):
-                    parse_pdf_to_csv("tests/certo_one/CertoOne_Sample.pdf", csv_file)
+                    parse_pdf_to_csv(pdf_path, csv_file)
 
     def test_parse_pdf_without_statement_page(self) -> None:
         """Test PDF parsing of a PDF that holds no statement page."""
@@ -886,3 +890,115 @@ class TestCertoOneStatementPages:
             pytest.skip(f"Sample PDF file not found: {pdf_file}")
 
         assert statement_pages(pdf_file) == [2]
+
+
+class TestCertoOneStableId:
+    """Stable import IDs and raw provenance on Certo One entries (issue #17).
+
+    Recipe: ``certo:<statement-month>:<date>:<amount>:<occ>``. The statement
+    month is derived from the balance date (the cached balance row holds the
+    day AFTER the closing day, so the month is that of balance date minus one
+    day); ``occ`` is counted within (date, amount) groups in statement order.
+    The synthetic BALANCE pseudo-row is a ``data.Balance`` and gets no
+    stable_id.
+
+    Statements are parsed through a CSV cache; writing a hand-built synthetic
+    cache next to a phantom PDF path keeps real statement data out of the
+    repository.
+    """
+
+    CACHE_CSV = (
+        "Date;Amount;Description\n"
+        "2026-08-24;321.05;BALANCE\n"
+        "2026-07-30;250.00;Ihre Zahlung\n"
+        "2026-08-07;-27.15;Beispiel Laden Zürich CHE\n"
+        "2026-08-07;-27.15;Beispiel Laden Zürich CHE\n"
+        "2026-08-12;-5.0;Rundungskorrektur\n"
+    )
+
+    @pytest.fixture  # type: ignore[misc]
+    def importer(self) -> Importer:
+        """Create an importer with a narration map that rewrites the text."""
+        return Importer(
+            r"CertoOne.*\.pdf$",
+            "Assets:CertoOne:Main",
+            narration_map={"Beispiel Laden": ("Beispiel Laden", "Groceries")},
+        )
+
+    def _extract(self, importer: Importer, cache_csv: str) -> data.Entries:
+        """Extract entries off a hand-written parse cache."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            csv_file = Path(temp_dir) / "CertoOne_Test.csv"
+            csv_file.write_text(cache_csv, encoding="utf-8")
+            pdf_file = Path(temp_dir) / "CertoOne_Test.pdf"
+            return importer.extract(str(pdf_file), [])
+
+    def test_stable_id_recipe_with_occurrence_index(self, importer: Importer) -> None:
+        """Identical (date, amount) rows get 0-based ordinals in order."""
+        entries = self._extract(importer, self.CACHE_CSV)
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+
+        assert [t.meta["stable_id"] for t in transactions] == [
+            "certo:2026-08:2026-07-30:250.00:0",
+            "certo:2026-08:2026-08-07:-27.15:0",
+            "certo:2026-08:2026-08-07:-27.15:1",
+            "certo:2026-08:2026-08-12:-5.00:0",
+        ]
+
+    def test_cache_without_balance_row_raises(self, importer: Importer) -> None:
+        """A cache missing the BALANCE row must not eat the first
+        transaction by booking it as the balance."""
+        cache_csv = (
+            "Date;Amount;Description\n"
+            "2026-07-30;250.00;Ihre Zahlung\n"
+            "2026-08-07;-27.15;Beispiel Laden Zürich CHE\n"
+        )
+        with pytest.raises(ValueError, match="BALANCE"):
+            self._extract(importer, cache_csv)
+
+    def test_balance_pseudo_row_gets_no_stable_id(self, importer: Importer) -> None:
+        """The synthetic BALANCE row is a Balance assertion, not a row."""
+        entries = self._extract(importer, self.CACHE_CSV)
+        balances = [e for e in entries if isinstance(e, data.Balance)]
+
+        assert len(balances) == 1
+        assert "stable_id" not in balances[0].meta
+
+    def test_statement_month_is_the_closing_day_month(self, importer: Importer) -> None:
+        """A statement closing on the 31st must not slip into next month.
+
+        The cached balance date is the day AFTER the closing day, so a
+        balance row dated on the 1st belongs to the previous month.
+        """
+        cache_csv = (
+            "Date;Amount;Description\n"
+            "2026-09-01;100.00;BALANCE\n"
+            "2026-08-30;-10.00;Beispiel Laden Zürich CHE\n"
+        )
+        entries = self._extract(importer, cache_csv)
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+
+        assert len(transactions) == 1
+        assert transactions[0].meta["stable_id"] == (
+            "certo:2026-08:2026-08-30:-10.00:0"
+        )
+
+    def test_raw_desc_is_the_pre_map_description(self, importer: Importer) -> None:
+        """The narration map rewrites narration, never the provenance."""
+        entries = self._extract(importer, self.CACHE_CSV)
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+
+        groceries = next(t for t in transactions if t.narration == "Groceries")
+        assert groceries.payee == "Beispiel Laden"
+        assert groceries.meta["raw_desc"] == "Beispiel Laden Zürich CHE"
+
+    def test_stable_ids_unique_and_nonempty(self, importer: Importer) -> None:
+        """Every transaction carries a unique, non-empty stable_id."""
+        entries = self._extract(importer, self.CACHE_CSV)
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+        assert len(transactions) == 4
+
+        ids = [t.meta["stable_id"] for t in transactions]
+        assert all(isinstance(i, str) and i.startswith("certo:") for i in ids)
+        assert len(ids) == len(set(ids))
+        assert all("raw_desc" in t.meta for t in transactions)
