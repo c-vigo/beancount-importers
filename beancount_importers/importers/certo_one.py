@@ -178,7 +178,14 @@ class Importer(beangulp.Importer):
             or getattr(filepath, "filename", None)
             or str(filepath)
         )
-        return re.search(self._filepattern, path) is not None
+        if re.search(self._filepattern, path) is not None:
+            return True
+        # Long-term only the parse-cache CSV remains next to the
+        # transactions store, so a .pdf pattern also matches its cache.
+        if self._filepattern.endswith(".pdf"):
+            cache_pattern = self._filepattern[: -len(".pdf")] + r"\.csv"
+            return re.search(cache_pattern, path) is not None
+        return False
 
     def name(self) -> str:
         return str(super().name + self.account())

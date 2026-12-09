@@ -1002,3 +1002,47 @@ class TestCertoOneStableId:
         assert all(isinstance(i, str) and i.startswith("certo:") for i in ids)
         assert len(ids) == len(set(ids))
         assert all("raw_desc" in t.meta for t in transactions)
+
+
+class TestCertoOneCacheCsvIdentify:
+    """A directory of parse-cache CSVs must be identifiable (issue #20).
+
+    Statement PDFs are filed elsewhere long-term; only the cache CSVs
+    remain next to the transactions store, so identify() must accept the
+    cache basename and extract() must consume the CSV path directly.
+    """
+
+    CACHE_CSV = (
+        "Date;Amount;Description\n"
+        "2026-09-24;100.00;BALANCE\n"
+        "2026-09-07;-12.35;Alpha Cafe Zürich CHE\n"
+    )
+
+    @pytest.fixture  # type: ignore[misc]
+    def importer(self) -> Importer:
+        """Create an importer with the consumer's PDF file pattern."""
+        return Importer("CertoOne_Statement.pdf", "Assets:CertoOne:Main")
+
+    def test_identify_accepts_cache_csv_basename(self, importer: Importer) -> None:
+        """The dated cache-CSV naming must be identified."""
+        assert importer.identify("2026-09-23-CertoOne_Statement.csv")
+
+    def test_identify_still_accepts_the_pdf(self, importer: Importer) -> None:
+        """The PDF pattern keeps matching."""
+        assert importer.identify("2026-09-23-CertoOne_Statement.pdf")
+
+    def test_identify_rejects_unrelated_files(self, importer: Importer) -> None:
+        """Other CSVs in the tree must not match."""
+        assert not importer.identify("2026-09-30-ZKB_Transactions.csv")
+
+    def test_extract_directly_from_cache_csv(self, importer: Importer) -> None:
+        """Extraction off the CSV path works without any PDF present."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            csv_file = Path(temp_dir) / "2026-09-23-CertoOne_Statement.csv"
+            csv_file.write_text(self.CACHE_CSV, encoding="utf-8")
+            entries = importer.extract(str(csv_file), [])
+        transactions = [e for e in entries if isinstance(e, data.Transaction)]
+        assert len(transactions) == 1
+        assert transactions[0].meta["stable_id"] == (
+            "certo:2026-09:2026-09-07:-12.35:0"
+        )

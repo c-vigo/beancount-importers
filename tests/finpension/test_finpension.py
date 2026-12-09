@@ -586,3 +586,38 @@ class TestFinPensionStableId:
                 importer.extract(temp_file, [])
         finally:
             os.unlink(temp_file)
+
+
+class TestFinPensionBom:
+    """Real exports begin with a UTF-8 BOM; parsing must tolerate it."""
+
+    def test_bom_prefixed_export_extracts(self) -> None:
+        """A BOM before the header must not fail validation (issue #20)."""
+        importer = Importer(
+            "FinPension_Transactions_P1.csv",
+            "Assets:Pillar3:FinPension:P1",
+            "Income:Financial:Pillar3:FinPension:P1",
+            "Expenses:Financial:Pillar3:FinPension:P1:Fees",
+            {"CH0012345678": ["TESTFUND", "CHF"]},
+            portfolio="P1",
+        )
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".csv", delete=False, encoding="utf-8-sig"
+        ) as f:
+            f.write(
+                'Date;Category;"Asset Name";ISIN;"Number of Shares";'
+                '"Asset Currency";"Currency Rate";"Asset Price in CHF";'
+                '"Cash Flow";Balance\n'
+            )
+            f.write('2023-01-01;Deposit;"";"";"";CHF;1.0;"";1000.00;1000.00\n')
+            temp_file = f.name
+
+        try:
+            entries = importer.extract(temp_file, [])
+            transactions = [e for e in entries if isinstance(e, data.Transaction)]
+            assert len(transactions) == 1
+            assert transactions[0].meta["stable_id"] == (
+                "fp:P1:2023-01-01:1000.00CHF:0"
+            )
+        finally:
+            os.unlink(temp_file)

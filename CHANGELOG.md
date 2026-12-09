@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- **BOM-prefixed finpension exports parse again** — the new header validation
+  rejected the real files' UTF-8 BOM; the importer now opens with `utf-8-sig`
+  ([#20](https://github.com/c-vigo/beancount-importers/issues/20)).
+- **certo_one identifies its parse-cache CSVs** — `identify()` now matches the
+  cache variant of a `.pdf` pattern, so statement history remains importable
+  once only the caches remain
+  ([#20](https://github.com/c-vigo/beancount-importers/issues/20)).
+
 ### Added
 
 - **Stable import-ID provenance on every extracted entry**
