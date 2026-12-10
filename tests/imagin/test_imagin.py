@@ -113,7 +113,7 @@ class TestImaginImporter:
 
         assert len(balances) == 1
         balance = balances[0]
-        assert balance.date == date(2025, 7, 1)
+        assert balance.date == date(2025, 6, 3)
         assert balance.account == "Assets:Imagin:Checking"
         assert balance.amount == amount.Amount(D("2643.27"), "EUR")
 
@@ -213,9 +213,14 @@ class TestImaginImporter:
         finally:
             os.unlink(path)
 
-        assert len(caught) == 1
+        # Two warnings: the skipped row itself, and the balance anchor
+        # falling back to the header because the newest row is unparsable.
+        assert len(caught) == 2
         transactions = [e for e in entries if isinstance(e, data.Transaction)]
         assert len(transactions) == 1
+        balances = [e for e in entries if isinstance(e, data.Balance)]
+        assert balances[0].date == date(2025, 7, 1)
+        assert balances[0].amount == amount.Amount(D("2643.27"), "EUR")
         assert transactions[0].date == date(2025, 6, 2)
 
 
@@ -325,3 +330,37 @@ class TestImaginStableId:
                 importer.extract(path, [])
         finally:
             os.unlink(path)
+
+
+class TestImaginRetroactiveBalance:
+    """Retroactive exports must not assert the header balance (issue #24).
+
+    The account header's Available balance is the balance at export time;
+    for a past period the anchor is the newest data row's running balance,
+    asserted the day after that row.
+    """
+
+    RETRO_CSV = (
+        "IBAN;Available balance;Period\n"
+        "ES9121000418450200051332;9.999,99;01/01/2024 - 31/12/2024\n"
+        "Concept;Date;Amount;Available balance\n"
+        "TRANSFERENCIA;27/12/2024;-100,00EUR;29,67EUR\n"
+        "SUPERMERCADO EJEMPLO;04/01/2024;-35,45EUR;129,67EUR\n"
+    )
+
+    def test_retroactive_export_uses_newest_row_balance(self) -> None:
+        """Balance comes from the newest row, dated the day after it."""
+        importer = Importer(r"Imagin.*\.csv$", "Assets:Imagin:Checking")
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".csv", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(self.RETRO_CSV)
+            temp_file = f.name
+        try:
+            entries = importer.extract(temp_file, [])
+            balances = [e for e in entries if isinstance(e, data.Balance)]
+            assert len(balances) == 1
+            assert balances[0].date == date(2024, 12, 28)
+            assert balances[0].amount == amount.Amount(D("29.67"), "EUR")
+        finally:
+            os.unlink(temp_file)
