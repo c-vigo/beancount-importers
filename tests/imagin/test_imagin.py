@@ -213,9 +213,14 @@ class TestImaginImporter:
         finally:
             os.unlink(path)
 
-        assert len(caught) == 1
+        # Two warnings: the skipped row itself, and the balance anchor
+        # falling back to the header because the newest row is unparsable.
+        assert len(caught) == 2
         transactions = [e for e in entries if isinstance(e, data.Transaction)]
         assert len(transactions) == 1
+        balances = [e for e in entries if isinstance(e, data.Balance)]
+        assert balances[0].date == date(2025, 7, 1)
+        assert balances[0].amount == amount.Amount(D("2643.27"), "EUR")
         assert transactions[0].date == date(2025, 6, 2)
 
 

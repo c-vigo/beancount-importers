@@ -205,15 +205,32 @@ class Importer(beangulp.Importer):
                 )
                 continue
 
-        # The account line's available balance holds after every booked row,
-        # so assert it the day after the period end (beancount balances apply
-        # at the beginning of their date).
+        # The header's available balance is the balance at EXPORT time, not
+        # at period end, so a retroactive export must anchor on the newest
+        # data row's running balance instead, asserted the day after that
+        # row (beancount balances apply at the beginning of their date).
+        # Files without data rows keep the header fallback at period end.
+        balance_date = period_end + timedelta(days=1)
+        balance_amount = amount.Amount(available_balance, currency)
+        if rows[3:]:
+            try:
+                newest = rows[3]
+                newest_date = datetime.strptime(newest[1].strip(), "%d/%m/%Y").date()
+                newest_balance, newest_ccy = _parse_suffixed_amount(newest[3].strip())
+                balance_date = newest_date + timedelta(days=1)
+                balance_amount = amount.Amount(newest_balance, newest_ccy)
+            except Exception as e:
+                warnings.warn(
+                    f"Cannot anchor the balance on the newest row of {path} "
+                    f"({e}); falling back to the header balance",
+                    stacklevel=2,
+                )
         entries.append(
             data.Balance(
                 data.new_metadata(path, 0),
-                period_end + timedelta(days=1),
+                balance_date,
                 self._account,
-                amount.Amount(available_balance, currency),
+                balance_amount,
                 None,
                 None,
             )
