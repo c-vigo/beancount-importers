@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **imagin balance assertions anchor on the newest row** — retroactive-period
+  exports carry the export-time balance in their header, which produced wrong
+  period-end assertions; the importer now asserts the newest data row's
+  running balance the day after that row
+  ([#24](https://github.com/c-vigo/beancount-importers/issues/24)).
+
 - **BOM-prefixed finpension exports parse again** — the new header validation
   rejected the real files' UTF-8 BOM; the importer now opens with `utf-8-sig`
   ([#20](https://github.com/c-vigo/beancount-importers/issues/20)).
